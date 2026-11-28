@@ -72,13 +72,14 @@ public sealed class JunkCleanerService
         IEnumerable<CleanerCategory> categories,
         CancellationToken ct = default)
     {
+        var selected = categories.Where(category => category.IsSelected).ToArray();
         return await Task.Run(() =>
         {
             long freed = 0;
             int deleted = 0;
             int skipped = 0;
 
-            foreach (var cat in categories.Where(c => c.IsSelected))
+            foreach (var cat in selected)
             {
                 ct.ThrowIfCancellationRequested();
                 var (f, d, s) = CleanCategory(cat.Id);
@@ -90,6 +91,7 @@ public sealed class JunkCleanerService
                 var (remBytes, remCount) = MeasureCategory(cat.Id);
                 cat.ScannedBytes = remBytes;
                 cat.ScannedFileCount = remCount;
+                cat.HasScanned = true;
                 cat.IsRecommended = remBytes >= 10L * 1024 * 1024;
             }
 
@@ -126,7 +128,7 @@ public sealed class JunkCleanerService
                         if (dirInfo.Name.Equals("AppData", StringComparison.OrdinalIgnoreCase))
                             continue;
 
-                        foreach (var file in dirInfo.EnumerateFiles())
+                        foreach (var file in dirInfo.EnumerateFiles("*", CacheEntries))
                         {
                             try
                             {
@@ -145,7 +147,7 @@ public sealed class JunkCleanerService
                             catch { }
                         }
 
-                        foreach (var sub in dirInfo.EnumerateDirectories())
+                        foreach (var sub in dirInfo.EnumerateDirectories("*", CacheEntries))
                             stack.Push(sub.FullName);
                     }
                     catch { }
@@ -280,7 +282,6 @@ public sealed class JunkCleanerService
             case "win_oldinst":
                 targets.Add(new(Path.Combine(sysDrive, "$WINDOWS.~BT"), DeleteRootDirIfMatches: true));
                 targets.Add(new(Path.Combine(sysDrive, "$GetCurrent"), DeleteRootDirIfMatches: true));
-                targets.Add(new(Path.Combine(sysDrive, "Windows.old"), DeleteRootDirIfMatches: true));
                 break;
 
             case "win_wu":
@@ -326,7 +327,7 @@ public sealed class JunkCleanerService
                 var ffProfiles = Path.Combine(localApp, "Mozilla", "Firefox", "Profiles");
                 if (Directory.Exists(ffProfiles))
                 {
-                    foreach (var prof in Directory.EnumerateDirectories(ffProfiles))
+                    foreach (var prof in Directory.EnumerateDirectories(ffProfiles, "*", CacheEntries))
                         targets.Add(new(Path.Combine(prof, "cache2")));
                 }
                 break;
@@ -408,90 +409,65 @@ public sealed class JunkCleanerService
         int skipped = 0;
         DateTime? cutoff = target.MinAgeDays > 0 ? DateTime.Now.AddDays(-target.MinAgeDays) : null;
 
-        foreach (var file in EnumerateTargetFiles(target, cutoff))
+        var visited = new List<DirectoryInfo>();
+        foreach (var file in EnumerateTargetFiles(target, cutoff, visited))
         {
             try
             {
+                if (FormatHelper.HasReparsePointInPath(file.FullName)) { skipped++; continue; }
                 long len = file.Length;
-                file.Attributes = FileAttributes.Normal;
+                if (file.IsReadOnly) file.IsReadOnly = false;
                 file.Delete();
                 freed += len;
                 deleted++;
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
                 skipped++;
             }
         }
 
-        // Remove empty subdirectories inside the target
-        if (target.Recursive && !FormatHelper.IsProtectedPath(target.Path))
+        if (target.Recursive && target.Pattern == "*" && !FormatHelper.IsProtectedPath(target.Path))
         {
-            try
-            {
-                foreach (var sub in Directory.GetDirectories(target.Path, "*", SearchOption.AllDirectories)
-                             .OrderByDescending(d => d.Length))
-                {
-                    try
-                    {
-                        if (!Directory.EnumerateFileSystemEntries(sub).Any())
-                            Directory.Delete(sub);
-                    }
-                    catch { }
-                }
-
-                if (target.DeleteRootDirIfMatches && !Directory.EnumerateFileSystemEntries(target.Path).Any())
-                    Directory.Delete(target.Path);
-            }
-            catch { }
-        }
-
-        return (freed, deleted, skipped);
-    }
-
-    private static IEnumerable<FileInfo> EnumerateTargetFiles(CleanTarget target, DateTime? cutoff)
-    {
-        var stack = new Stack<string>();
-        stack.Push(target.Path);
-
-        while (stack.Count > 0)
-        {
-            var current = stack.Pop();
-            DirectoryInfo dirInfo;
-            try
-            {
-                dirInfo = new DirectoryInfo(current);
-                if (!dirInfo.Exists || (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
-                    continue;
-            }
-            catch { continue; }
-
-            IEnumerable<FileInfo> files;
-            try
-            {
-                files = dirInfo.EnumerateFiles(target.Pattern);
-            }
-            catch { continue; }
-
-            foreach (var f in files)
-            {
-                if (cutoff.HasValue)
-                {
-                    DateTime lastWrite;
-                    try { lastWrite = f.LastWriteTime; } catch { continue; }
-                    if (lastWrite > cutoff.Value) continue;
-                }
-                yield return f;
-            }
-
-            if (target.Recursive)
+            // Children follow their parents in the traversal. Delete only empty directories from that same traversal.
+            for (int i = visited.Count - 1; i >= (target.DeleteRootDirIfMatches ? 0 : 1); i--)
             {
                 try
                 {
-                    foreach (var sub in dirInfo.EnumerateDirectories())
-                        stack.Push(sub.FullName);
+                    var dir = visited[i];
+                    if (!FormatHelper.HasReparsePointInPath(dir.FullName) && !dir.EnumerateFileSystemInfos().Any())
+                        dir.Delete(recursive: false);
                 }
-                catch { }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+            }
+        }
+        return (freed, deleted, skipped);
+    }
+
+    private static readonly EnumerationOptions CacheEntries = new() { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+
+    private static IEnumerable<FileInfo> EnumerateTargetFiles(CleanTarget target, DateTime? cutoff, List<DirectoryInfo>? visited = null)
+    {
+        if (FormatHelper.HasReparsePointInPath(target.Path)) yield break;
+        var stack = new Stack<DirectoryInfo>();
+        stack.Push(new DirectoryInfo(target.Path));
+        while (stack.TryPop(out var dir))
+        {
+            FileInfo[] files;
+            try
+            {
+                if (FormatHelper.HasReparsePointInPath(dir.FullName)) continue;
+                files = dir.GetFiles(target.Pattern, CacheEntries);
+                visited?.Add(dir);
+                if (target.Recursive)
+                    foreach (var child in dir.GetDirectories("*", CacheEntries))
+                        stack.Push(child);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { continue; }
+            foreach (var file in files)
+            {
+                if (!cutoff.HasValue || file.LastWriteTime <= cutoff.Value)
+                    yield return file;
             }
         }
     }

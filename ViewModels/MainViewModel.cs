@@ -20,11 +20,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly Lazy<CleanerViewModel> _cleanerVM;
     private readonly Lazy<RegistryViewModel> _registryVM;
     private readonly Lazy<SettingsViewModel> _settingsVM;
+    private readonly Lazy<ToolkitViewModel> _toolkitVM;
 
     private readonly CancellationTokenSource _lifecycleCts = new();
     private string _activeSection = "Dashboard";
     private object _currentViewModel;
     private bool _dashboardLoaded;
+    private bool _windowVisible;
 
     public SettingsService SettingsService { get; }
     public HardwareService HardwareService { get; }
@@ -33,6 +35,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public TrayNotificationService TrayNotificationService { get; }
 
     public DashboardViewModel DashboardVM { get; }
+    public SystemMonitorViewModel MonitorVM { get; } = new();
     public UpdatesViewModel UpdatesVM { get; }
 
     public InstallerViewModel InstallerVM => _installerVM.Value;
@@ -42,6 +45,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public CleanerViewModel CleanerVM => _cleanerVM.Value;
     public RegistryViewModel RegistryVM => _registryVM.Value;
     public SettingsViewModel SettingsVM => _settingsVM.Value;
+    public ToolkitViewModel ToolkitVM => _toolkitVM.Value;
 
     public string ActiveSection
     {
@@ -53,6 +57,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 CurrentViewModel = value switch
                 {
                     "Dashboard" => DashboardVM,
+                    "Performance" => MonitorVM,
+                    "Toolkit" => ToolkitVM,
                     "Installer" => InstallerVM,
                     "Tweaks" => TweaksVM,
                     "Services" => ServicesVM,
@@ -65,6 +71,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 };
 
                 OnPropertyChanged(nameof(IsDashboardActive));
+                OnPropertyChanged(nameof(IsPerformanceActive));
+                OnPropertyChanged(nameof(IsToolkitActive));
                 OnPropertyChanged(nameof(IsInstallerActive));
                 OnPropertyChanged(nameof(IsTweaksActive));
                 OnPropertyChanged(nameof(IsServicesActive));
@@ -73,9 +81,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsRegistryActive));
                 OnPropertyChanged(nameof(IsUpdatesActive));
                 OnPropertyChanged(nameof(IsSettingsActive));
+                UpdateMonitorVisibility();
 
                 if (value == "Dashboard")
                     EnsureDashboardLoaded();
+                else if (value == "Toolkit")
+                    ToolkitVM.Activate();
                 else if (value == "Uninstaller" && UninstallerVM.TotalAppsCount == 0 && !UninstallerVM.IsBusy)
                     _ = UninstallerVM.LoadAppsAsync();
                 else if (value == "Tweaks" && TweaksVM.BloatwareApps.Count == 0 && !TweaksVM.IsBusy)
@@ -93,6 +104,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     public bool IsDashboardActive { get => ActiveSection == "Dashboard"; set { if (value) ActiveSection = "Dashboard"; } }
+    public bool IsPerformanceActive { get => ActiveSection == "Performance"; set { if (value) ActiveSection = "Performance"; } }
+    public bool IsToolkitActive { get => ActiveSection == "Toolkit"; set { if (value) ActiveSection = "Toolkit"; } }
     public bool IsInstallerActive { get => ActiveSection == "Installer"; set { if (value) ActiveSection = "Installer"; } }
     public bool IsTweaksActive { get => ActiveSection == "Tweaks"; set { if (value) ActiveSection = "Tweaks"; } }
     public bool IsServicesActive { get => ActiveSection == "Services"; set { if (value) ActiveSection = "Services"; } }
@@ -119,7 +132,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _registryCleanerService = new Lazy<RegistryCleanerService>(() => new RegistryCleanerService(SettingsService.BackupsDirectory));
         _servicesOptimizerService = new Lazy<ServicesOptimizerService>(() => new ServicesOptimizerService(SettingsService.BackupsDirectory));
 
-        DashboardVM = new DashboardViewModel(HardwareService, WingetService, section => ActiveSection = section);
+        DashboardVM = new DashboardViewModel(HardwareService, WingetService, section => ActiveSection = section, MonitorVM);
         UpdatesVM = new UpdatesViewModel(WingetService, TrayNotificationService, SelfUpdateService);
 
         _installerVM = new Lazy<InstallerViewModel>(() => new InstallerViewModel(_catalogService.Value, WingetService, SettingsService));
@@ -129,12 +142,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _cleanerVM = new Lazy<CleanerViewModel>(() => new CleanerViewModel(_junkCleanerService.Value, SettingsService));
         _registryVM = new Lazy<RegistryViewModel>(() => new RegistryViewModel(_registryCleanerService.Value));
         _settingsVM = new Lazy<SettingsViewModel>(() => new SettingsViewModel(SettingsService, TrayNotificationService, SelfUpdateService));
+        _toolkitVM = new Lazy<ToolkitViewModel>(() => new ToolkitViewModel(section => ActiveSection = section));
 
         _currentViewModel = DashboardVM;
         NavigateCommand = new RelayCommand(p => { if (p is string s) ActiveSection = s; });
 
         _ = InitializeAsync(startMinimized);
     }
+
+    internal void SetWindowVisible(bool visible)
+    {
+        _windowVisible = visible;
+        UpdateMonitorVisibility();
+    }
+
+    private void UpdateMonitorVisibility() =>
+        MonitorVM.SetVisiblePages(_windowVisible && IsDashboardActive, _windowVisible && IsPerformanceActive);
 
     public void EnsureDashboardLoaded()
     {
@@ -178,6 +201,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _lifecycleCts.Cancel();
         _lifecycleCts.Dispose();
+        MonitorVM.Dispose();
         TrayNotificationService.Dispose();
     }
 }

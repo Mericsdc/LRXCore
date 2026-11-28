@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows;
 using System.Windows.Input;
 using LRXCore.Helpers;
 using LRXCore.Models;
@@ -26,7 +28,11 @@ public sealed class DashboardViewModel : ObservableObject
     public bool IsLoading
     {
         get => _isLoading;
-        private set => SetProperty(ref _isLoading, value);
+        private set
+        {
+            if (SetProperty(ref _isLoading, value))
+                RelayCommand.RaiseCanExecuteChanged();
+        }
     }
 
     public string StatusMessage
@@ -38,20 +44,49 @@ public sealed class DashboardViewModel : ObservableObject
     public ObservableCollection<DriverRecommendation> Recommendations { get; } = new();
     public ObservableCollection<DiskInfoItem> Disks { get; } = new();
     public ObservableCollection<GpuInfo> Gpus { get; } = new();
+    public SystemMonitorViewModel Monitor { get; }
 
     public ICommand RefreshCommand { get; }
+    public ICommand CopyHardwareCommand { get; }
     public ICommand ExecuteRecommendationCommand { get; }
     public ICommand NavigateCommand { get; }
 
-    public DashboardViewModel(HardwareService hardwareService, WingetService wingetService, Action<string> navigateTo)
+    public DashboardViewModel(HardwareService hardwareService, WingetService wingetService, Action<string> navigateTo, SystemMonitorViewModel monitor)
     {
         _hardwareService = hardwareService;
         _wingetService = wingetService;
         _navigateTo = navigateTo;
+        Monitor = monitor;
 
-        RefreshCommand = new AsyncRelayCommand(LoadAsync);
+        RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsLoading);
+        CopyHardwareCommand = new RelayCommand(CopyHardware, () => !IsLoading);
         ExecuteRecommendationCommand = new AsyncRelayCommand(p => ExecuteRecommendationAsync(p as DriverRecommendation));
         NavigateCommand = new RelayCommand(p => { if (p is string s) _navigateTo(s); });
+    }
+
+    private void CopyHardware()
+    {
+        var lines = new List<string>
+        {
+            Hardware.DeviceModel,
+            $"{Hardware.OsCaption} · Yapı {Hardware.OsBuild}",
+            $"{Hardware.CpuName} · {Hardware.CpuCores} çekirdek · {Hardware.CpuThreads} izlek",
+            $"Bellek {Hardware.RamDisplay}",
+            $"Anakart {Hardware.MotherboardName} · BIOS {Hardware.BiosVersion}"
+        };
+        lines.AddRange(Hardware.Gpus.Select(gpu => $"{gpu.Name} · {gpu.VramDisplay} · Sürücü {gpu.DriverVersion}"));
+        lines.AddRange(Hardware.MemoryModules.Select(module => $"{module.Slot} · {module.Display}"));
+        lines.AddRange(Hardware.PhysicalDisks.Select(disk => $"{disk.Model} · {disk.CapacityDisplay} · {disk.Details}".TrimEnd(' ', '·')));
+
+        try
+        {
+            Clipboard.SetText(string.Join(Environment.NewLine, lines));
+            StatusMessage = "Donanım özeti panoya kopyalandı.";
+        }
+        catch (ExternalException)
+        {
+            StatusMessage = "Pano kullanımda. Biraz sonra yeniden deneyin.";
+        }
     }
 
     public async Task LoadAsync()

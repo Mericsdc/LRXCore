@@ -80,28 +80,35 @@ public sealed class HardwareService
         }
         catch { }
 
+        // Device model and BIOS version come from separate inventory providers.
+        info.DeviceModel = ReadInventoryValue("SELECT Manufacturer, Model FROM Win32_ComputerSystem", "Manufacturer", "Model");
+        info.BiosVersion = ReadInventoryValue("SELECT SMBIOSBIOSVersion FROM Win32_BIOS", "SMBIOSBIOSVersion");
+
         // RAM
         try
         {
-            using var searcher = new ManagementObjectSearcher("SELECT Capacity, ConfiguredClockSpeed, Speed FROM Win32_PhysicalMemory");
+            using var searcher = new ManagementObjectSearcher("SELECT DeviceLocator, BankLabel, Capacity, ConfiguredClockSpeed, Speed, SMBIOSMemoryType FROM Win32_PhysicalMemory");
+            using var modules = searcher.Get();
             long totalRam = 0;
-            int count = 0;
             int speed = 0;
-            foreach (var obj in searcher.Get())
+            foreach (var obj in modules)
             {
-                if (long.TryParse(obj["Capacity"]?.ToString(), out var cap))
-                    totalRam += cap;
+                using var module = obj;
+                long.TryParse(module["Capacity"]?.ToString(), out var capacity);
+                int.TryParse(module["ConfiguredClockSpeed"]?.ToString(), out var moduleSpeed);
+                if (moduleSpeed <= 0)
+                    int.TryParse(module["Speed"]?.ToString(), out moduleSpeed);
+                totalRam += capacity;
                 if (speed == 0)
-                {
-                    if (int.TryParse(obj["ConfiguredClockSpeed"]?.ToString(), out var cSpeed) && cSpeed > 0)
-                        speed = cSpeed;
-                    else if (int.TryParse(obj["Speed"]?.ToString(), out var s) && s > 0)
-                        speed = s;
-                }
-                count++;
+                    speed = moduleSpeed;
+
+                var slot = new[] { module["DeviceLocator"]?.ToString()?.Trim(), module["BankLabel"]?.ToString()?.Trim() }
+                    .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? $"Modül {info.MemoryModules.Count + 1}";
+                int.TryParse(module["SMBIOSMemoryType"]?.ToString(), out int type);
+                info.MemoryModules.Add(new(slot, capacity, GetMemoryType(type), moduleSpeed));
             }
             info.TotalRamBytes = totalRam;
-            info.RamModuleCount = count;
+            info.RamModuleCount = info.MemoryModules.Count;
             info.RamSpeedMhz = speed;
         }
         catch { }
@@ -141,14 +148,66 @@ public sealed class HardwareService
         }
         catch { }
 
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("SELECT Model, InterfaceType, FirmwareRevision, Size FROM Win32_DiskDrive");
+            using var disks = searcher.Get();
+            foreach (var item in disks)
+            {
+                using var disk = item;
+                string model = disk["Model"]?.ToString()?.Trim() ?? "";
+                if (model.Length == 0)
+                    continue;
+
+                long.TryParse(disk["Size"]?.ToString(), out long size);
+                info.PhysicalDisks.Add(new(model, disk["InterfaceType"]?.ToString()?.Trim() ?? "",
+                    disk["FirmwareRevision"]?.ToString()?.Trim() ?? "", size));
+            }
+        }
+        catch { }
+
         info.Recommendations = BuildRecommendations(info);
         return info;
     }
 
+    private static string ReadInventoryValue(string query, params string[] properties)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(query);
+            using var results = searcher.Get();
+            foreach (var item in results)
+            {
+                using var device = item;
+                string value = string.Join(" ", properties.Select(property => device[property]?.ToString()?.Trim())
+                    .Where(part => !string.IsNullOrWhiteSpace(part)));
+                if (value.Length > 0)
+                    return value;
+            }
+        }
+        catch { }
+        return "Bilinmiyor";
+    }
+
+    private static string GetMemoryType(int type) => type switch
+    {
+        20 => "DDR",
+        21 => "DDR2",
+        24 => "DDR3",
+        26 => "DDR4",
+        27 => "LPDDR",
+        28 => "LPDDR2",
+        29 => "LPDDR3",
+        30 => "LPDDR4",
+        34 => "DDR5",
+        35 => "LPDDR5",
+        _ => "Türü bilinmiyor"
+    };
+
     private static Dictionary<string, long> ReadRegistryVramMap()
     {
         var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        const string classPath = @"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+        const string classPath = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
         try
         {

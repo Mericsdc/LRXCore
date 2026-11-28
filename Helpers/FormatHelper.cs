@@ -68,6 +68,23 @@ public static class FormatHelper
         return ProtectedPaths.Value.Contains(normalized);
     }
 
+    internal static bool HasReparsePointInPath(string path)
+    {
+        try
+        {
+            for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    return true;
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException)
+        {
+            return true;
+        }
+    }
+
     public static string FormatBytes(long bytes)
     {
         if (bytes < 0) bytes = 0;
@@ -79,6 +96,12 @@ public static class FormatHelper
         double gb = mb / 1024.0;
         return $"{gb:F2} GB";
     }
+
+    public static string FormatRate(double? bytesPerSecond) =>
+        bytesPerSecond is double rate ? $"{FormatBytes((long)rate)}/sn" : "—";
+
+    public static string FormatPercent(double? percent) =>
+        percent is double value ? $"%{value:0.#}" : "—";
 
     public static long GetDirectorySizeSafe(string path, int maxDepth = 8)
     {

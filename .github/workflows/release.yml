@@ -1,0 +1,64 @@
+name: Package Windows release
+
+on:
+  push:
+    branches: ['release/v*']
+    tags: ['v*.*.*']
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = [string]([xml](Get-Content -Raw LRXCore.csproj)).Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cnotin @("v$version", "release/v$version")) {
+            throw "The Git ref must match the version in LRXCore.csproj."
+          }
+          "value=$version" >> $env:GITHUB_OUTPUT
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') {
+            throw "Inno Setup download checksum does not match."
+          }
+          $install = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed ($($install.ExitCode))." }
+      - name: Build and verify Windows installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          .\scripts\build-release.ps1 -Version $env:VERSION -SkipOnlineChecks
+          $assembly = [Reflection.AssemblyName]::GetAssemblyName("$pwd\publish\win-x64\LRXCore.dll")
+          if ($assembly.Version.ToString(3) -ne $env:VERSION) { throw "The packaged assembly version does not match." }
+          Get-FileHash "dist\LRXCore-Setup-$env:VERSION.exe"
+      - name: Upload verified installer
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: LRXCore-Setup-${{ steps.version.outputs.value }}
+          path: dist/LRXCore-Setup-${{ steps.version.outputs.value }}.exe
+          if-no-files-found: error
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $notes = ".github/release-notes/$env:GITHUB_REF_NAME.md"
+          $notesArgs = if (Test-Path $notes) { @('--notes-file', $notes) } else { @('--generate-notes') }
+          $releaseArgs = @('release', 'create', $env:GITHUB_REF_NAME, "dist/LRXCore-Setup-$env:VERSION.exe")
+          $releaseArgs += @('--repo', $env:GITHUB_REPOSITORY, '--verify-tag', '--latest', '--title', "LRX Core $env:GITHUB_REF_NAME")
+          gh @releaseArgs @notesArgs
+          if ($LASTEXITCODE -ne 0) { throw "GitHub release publication failed." }

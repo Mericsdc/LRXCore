@@ -1,5 +1,6 @@
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version,
+    [switch]$SkipOnlineChecks
 )
 
 $ErrorActionPreference = "Stop"
@@ -9,13 +10,19 @@ $testCsproj = Join-Path $root "LRXCore.Tests\LRXCore.Tests.csproj"
 $publishDir = Join-Path $root "publish\win-x64"
 $issPath = Join-Path $root "installer\LRXCore.iss"
 $distDir = Join-Path $root "dist"
+if (-not $Version) {
+    $Version = ([xml](Get-Content -Raw $csproj)).Project.PropertyGroup.Version
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Expected a version in major.minor.patch format." }
 
 Write-Host "=== 1. Building Release ($Version) ===" -ForegroundColor Cyan
 dotnet build $csproj -c Release -p:Version=$Version
 if ($LASTEXITCODE -ne 0) { throw "Release build failed." }
 
 Write-Host "=== 2. Running Non-Destructive Tests ===" -ForegroundColor Cyan
-dotnet run --project $testCsproj -c Release
+$testArgs = @()
+if ($SkipOnlineChecks) { $testArgs += "--offline" }
+dotnet run --project $testCsproj -c Release -- @testArgs
 if ($LASTEXITCODE -ne 0) { throw "Verification tests failed." }
 
 Write-Host "=== 3. Publishing Self-Contained win-x64 ===" -ForegroundColor Cyan

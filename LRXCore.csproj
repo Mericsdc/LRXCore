@@ -11,7 +11,7 @@
     <ApplicationIcon>Assets\app_icon.ico</ApplicationIcon>
     <AssemblyName>LRXCore</AssemblyName>
     <RootNamespace>LRXCore</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>LRX Core</Product>
     <Description>LRX Core - Format Sonrası Kurulum, Sistem Optimizasyonu ve Derin Temizlik Merkezi</Description>
     <DefaultItemExcludes>$(DefaultItemExcludes);LRXCore.Tests\**;publish\**;dist\**;installer\**;scripts\**</DefaultItemExcludes>
@@ -21,17 +21,20 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="LRXCore.Tests" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.Management" Version="10.0.0" />
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <PackageReference Include="System.Management" Version="10.0.2" />
   </ItemGroup>
 
   <ItemGroup>
     <Resource Include="Assets\app_logo.png" />
     <Resource Include="Assets\app_icon.ico" />
+    <None Update="ThirdPartyNotices\*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

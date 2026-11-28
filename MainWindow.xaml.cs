@@ -19,13 +19,17 @@ public partial class MainWindow : Window
         DataContext = _viewModel;
 
         SourceInitialized += (_, _) => ApplyDarkWindowAttribute();
+        IsVisibleChanged += (_, _) => UpdateMonitoringVisibility();
         StateChanged += (_, _) =>
         {
             MaxRestoreIcon.Text = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+            UpdateMonitoringVisibility();
             if (WindowState == WindowState.Minimized)
                 _viewModel.ReleaseIdleMemory();
         };
     }
+
+    private void UpdateMonitoringVisibility() => _viewModel.SetWindowVisible(IsVisible && WindowState != WindowState.Minimized);
 
     private void ApplyDarkWindowAttribute()
     {

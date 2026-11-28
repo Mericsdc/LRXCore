@@ -100,16 +100,19 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <StackPanel Margin="0,12,0,0">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="0,12,0,12">
                             <TextBlock Text="SİSTEM MERKEZİ" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" Margin="20,4,0,8" />
 
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xE9D9;" Content="Genel Bakış &amp; Donanım" IsChecked="{Binding IsDashboardActive}" GroupName="Nav" />
+                            <RadioButton Style="{StaticResource NavButton}" Tag="&#xE9D2;" Content="Canlı İzleme" IsChecked="{Binding IsPerformanceActive}" GroupName="Nav" />
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xE896;" Content="Toplu Kurulum" IsChecked="{Binding IsInstallerActive}" GroupName="Nav" />
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xE90F;" Content="Gizlilik &amp; ShutUp10++" IsChecked="{Binding IsTweaksActive}" GroupName="Nav" />
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xE9D5;" Content="Hizmetler (Uyut / Yönet)" IsChecked="{Binding IsServicesActive}" GroupName="Nav" />
 
                             <TextBlock Text="TEMİZLİK &amp; BAKIM" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" Margin="20,18,0,8" />
 
+                            <RadioButton Style="{StaticResource NavButton}" Tag="&#xE90F;" Content="System Toolkit" IsChecked="{Binding IsToolkitActive}" GroupName="Nav" />
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xE74D;" Content="Derin Kaldırıcı" IsChecked="{Binding IsUninstallerActive}" GroupName="Nav" />
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xEA99;" Content="Gereksiz Dosya Temizleyici" IsChecked="{Binding IsCleanerActive}" GroupName="Nav" />
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xE7C3;" Content="Kayıt Defteri Temizleyici" IsChecked="{Binding IsRegistryActive}" GroupName="Nav" />
@@ -132,6 +135,7 @@
 
                             <RadioButton Style="{StaticResource NavButton}" Tag="&#xE713;" Content="Ayarlar" IsChecked="{Binding IsSettingsActive}" GroupName="Nav" />
                         </StackPanel>
+                        </ScrollViewer>
 
                         <!-- Footer Badge -->
                         <Border Grid.Row="1" Margin="14,0,14,14" Background="#121216" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="12,10">

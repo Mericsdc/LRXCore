@@ -54,12 +54,12 @@ public sealed class RegistryViewModel : ObservableObject
     {
         _registryService = registryService;
 
-        ScanCommand = new AsyncRelayCommand(ScanAsync);
-        CleanCommand = new AsyncRelayCommand(CleanAsync);
+        ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsBusy);
+        CleanCommand = new AsyncRelayCommand(CleanAsync, () => !IsBusy && Issues.Any(issue => issue.IsSelected));
         SelectAllCommand = new RelayCommand(() => { foreach (var i in Issues) i.IsSelected = true; });
         ClearAllCommand = new RelayCommand(() => { foreach (var i in Issues) i.IsSelected = false; });
         RefreshBackupsCommand = new RelayCommand(LoadBackups);
-        RestoreBackupCommand = new AsyncRelayCommand(p => RestoreBackupAsync(p as RegistryBackupItem));
+        RestoreBackupCommand = new AsyncRelayCommand(p => RestoreBackupAsync(p as RegistryBackupItem), p => !IsBusy && p is RegistryBackupItem);
 
         LoadBackups();
     }
@@ -80,6 +80,7 @@ public sealed class RegistryViewModel : ObservableObject
                 ? $"{found.Count} geçersiz/artık kayıt defteri girdisi tespit edildi."
                 : "Kayıt defteriniz temiz; seçilen kategorilerde artık kayıt bulunamadı.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -99,13 +100,14 @@ public sealed class RegistryViewModel : ObservableObject
         StatusMessage = "Otomatik .reg yedeği alınıyor ve seçilen kayıtlar temizleniyor...";
         try
         {
-            var (cleaned, failed, backupFile) = await _registryService.BackupAndCleanAsync(Issues);
-            foreach (var done in Issues.Where(i => i.IsSelected).ToList())
+            var (cleaned, failed, backupFile) = await _registryService.BackupAndCleanItemsAsync(Issues);
+            foreach (var done in cleaned)
                 Issues.Remove(done);
 
             LoadBackups();
-            StatusMessage = $"{cleaned} kayıt temizlendi ({failed} atlandı). Yedek: {Path.GetFileName(backupFile)}";
+            StatusMessage = $"{cleaned.Count} kayıt temizlendi ({failed} atlandı). Yedek: {Path.GetFileName(backupFile)}";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -136,6 +138,7 @@ public sealed class RegistryViewModel : ObservableObject
             var (_, msg) = await _registryService.RestoreBackupAsync(backup.FullPath);
             StatusMessage = msg;
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;

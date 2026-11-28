@@ -32,6 +32,19 @@ public sealed class DriverRecommendation
     public bool IsWingetInstall => !string.IsNullOrEmpty(WingetId);
 }
 
+public sealed record MemoryModuleInfo(string Slot, long CapacityBytes, string Type, int Speed)
+{
+    public string Display => $"{Helpers.FormatHelper.FormatBytes(CapacityBytes)} · {Type}" +
+        (Speed > 0 ? $" · {Speed} MT/sn" : "");
+}
+
+public sealed record PhysicalDiskInfo(string Model, string Interface, string Firmware, long CapacityBytes)
+{
+    public string CapacityDisplay => CapacityBytes > 0 ? Helpers.FormatHelper.FormatBytes(CapacityBytes) : "—";
+    public string Details => string.Join(" · ", new[] { Interface, Firmware.Length > 0 ? $"Üretici yazılımı {Firmware}" : "" }
+        .Where(value => value.Length > 0));
+}
+
 public sealed class HardwareInfo
 {
     public string CpuName { get; set; } = "Bilinmiyor";
@@ -44,6 +57,8 @@ public sealed class HardwareInfo
     public GpuInfo? PrimaryGpu => Gpus.FirstOrDefault();
 
     public string MotherboardName { get; set; } = "Bilinmiyor";
+    public string DeviceModel { get; set; } = "Bilinmiyor";
+    public string BiosVersion { get; set; } = "Bilinmiyor";
     public long TotalRamBytes { get; set; }
     public int RamSpeedMhz { get; set; }
     public int RamModuleCount { get; set; }
@@ -53,6 +68,8 @@ public sealed class HardwareInfo
     public string ComputerName { get; set; } = Environment.MachineName;
 
     public List<DiskInfoItem> Disks { get; set; } = new();
+    public List<MemoryModuleInfo> MemoryModules { get; } = new();
+    public List<PhysicalDiskInfo> PhysicalDisks { get; } = new();
     public List<DriverRecommendation> Recommendations { get; set; } = new();
 
     public string RamDisplay =>

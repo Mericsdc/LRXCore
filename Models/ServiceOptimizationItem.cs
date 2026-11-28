@@ -101,4 +101,5 @@ public sealed class ServiceSnapshotEntry
     public string ServiceName { get; set; } = string.Empty;
     public string OriginalStartMode { get; set; } = string.Empty; // Auto, Manual, Disabled
     public bool WasDelayedAuto { get; set; }
+    public bool? WasRunning { get; set; }
 }

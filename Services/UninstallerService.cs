@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.IO;
-using System.Text;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using LRXCore.Helpers;
 using LRXCore.Models;
@@ -115,33 +115,16 @@ public sealed class UninstallerService
     private static async Task<List<InstalledAppInfo>> EnumerateStoreAppsAsync()
     {
         var results = new List<InstalledAppInfo>();
-        const string script =
-            "$ProgressPreference = 'SilentlyContinue'; " +
-            "Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.SignatureKind -ne 'System' -and -not $_.NonRemovable } | " +
-            "Select-Object Name, PackageFullName, Publisher, Version, InstallLocation | ConvertTo-Json -Compress";
-
-        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-        var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8
-        };
-
+        const string script = """
+            $apps = @(Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.SignatureKind -ne 'System' -and -not $_.NonRemovable } |
+                Select-Object Name, PackageFullName, Publisher, @{Name='Version';Expression={[string]$_.Version}}, InstallLocation)
+            ConvertTo-Json -InputObject $apps -Compress
+            """;
         try
         {
-            using var p = Process.Start(psi);
-            if (p is null) return results;
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            var errTask = p.StandardError.ReadToEndAsync();
-            await Task.WhenAll(outTask, errTask, p.WaitForExitAsync());
-            var json = outTask.Result;
-
-            if (string.IsNullOrWhiteSpace(json)) return results;
-
-            using var doc = JsonDocument.Parse(json);
+            var result = await WindowsCommandService.RunPowerShellAsync(script);
+            if (!result.Succeeded) return results;
+            using var doc = JsonDocument.Parse(result.StandardOutput);
             var elements = doc.RootElement.ValueKind == JsonValueKind.Array
                 ? doc.RootElement.EnumerateArray()
                 : new[] { doc.RootElement }.AsEnumerable();
@@ -189,62 +172,37 @@ public sealed class UninstallerService
 
     public async Task<(bool ran, string message)> RunNativeUninstallerAsync(InstalledAppInfo app)
     {
-        if (app.AppType == InstalledAppType.StoreApp)
-        {
-            var escaped = app.PackageFullName.Replace("'", "''");
-            var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes($"$ProgressPreference = 'SilentlyContinue'; Remove-AppxPackage -Package '{escaped}' -ErrorAction Stop"));
-            var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true
-            };
-            using var p = Process.Start(psi);
-            if (p is null) return (false, "PowerShell başlatılamadı.");
-            var err = await p.StandardError.ReadToEndAsync();
-            await p.WaitForExitAsync();
-            return p.ExitCode == 0
-                ? (true, "Mağaza uygulaması kaldırıldı.")
-                : (false, $"Kaldırma hatası: {err.Trim()}");
-        }
-
-        var cmdStr = !string.IsNullOrWhiteSpace(app.UninstallString) ? app.UninstallString : app.QuietUninstallString;
-        if (string.IsNullOrWhiteSpace(cmdStr))
-            return (false, "Uygulamaya ait kaldırıcı komutu bulunamadı.");
-
-        // Convert MsiExec /I{GUID} into /X{GUID} for uninstall
-        if (cmdStr.Contains("msiexec", StringComparison.OrdinalIgnoreCase))
-        {
-            var msiArgs = cmdStr.Replace("/I", "/X", StringComparison.OrdinalIgnoreCase);
-            var idx = msiArgs.IndexOf("msiexec.exe", StringComparison.OrdinalIgnoreCase);
-            var argsPart = idx >= 0
-                ? msiArgs[(idx + "msiexec.exe".Length)..].Trim()
-                : msiArgs.Replace("msiexec", "", StringComparison.OrdinalIgnoreCase).Trim();
-
-            var psi = new ProcessStartInfo("msiexec.exe", argsPart) { UseShellExecute = true };
-            using var proc = Process.Start(psi);
-            if (proc is not null)
-                await proc.WaitForExitAsync();
-            return (true, "MSI kaldırıcı tamamlandı.");
-        }
-
-        var (exePath, exeArgs) = SplitCommandLine(cmdStr);
-        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
-        {
-            return (false, $"Kaldırıcı dosyası bulunamadı: {exePath}. Doğrudan artık taraması ile temizleyebilirsiniz.");
-        }
-
         try
         {
-            var psi = new ProcessStartInfo(exePath, exeArgs) { UseShellExecute = true };
-            using var proc = Process.Start(psi);
-            if (proc is not null)
-                await proc.WaitForExitAsync();
-            return (true, "Resmi kaldırıcı tamamlandı. Artıklar taranıyor...");
+            if (app.AppType == InstalledAppType.StoreApp)
+            {
+                var result = await WindowsCommandService.RunPowerShellAsync(
+                    "Remove-AppxPackage -Package ([Console]::In.ReadToEnd())", app.PackageFullName);
+                return result.Succeeded ? (true, "Mağaza uygulaması kaldırıldı.") : (false, $"Kaldırma hatası: {result.Message}");
+            }
+
+            var command = string.IsNullOrWhiteSpace(app.UninstallString) ? app.QuietUninstallString : app.UninstallString;
+            if (string.IsNullOrWhiteSpace(command))
+                return (false, "Uygulamaya ait kaldırıcı komutu bulunamadı.");
+
+            var (exe, args) = GetUninstallerCommand(command);
+            if (!File.Exists(exe))
+                return (false, $"Kaldırıcı dosyası bulunamadı: {exe}");
+
+            using var process = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true });
+            if (process is null) return (false, "Kaldırıcı başlatılamadı.");
+            await process.WaitForExitAsync();
+            return process.ExitCode switch
+            {
+                0 => (true, "Resmi kaldırıcı tamamlandı."),
+                1602 => (false, "Kaldırma işlemi iptal edildi."),
+                1641 or 3010 => (false, "Kaldırmayı tamamlamak için bilgisayarı yeniden başlatın. Ardından kalıntıları tarayabilirsiniz."),
+                int code => (false, $"Kaldırıcı işlemi tamamlayamadı. Çıkış kodu {code}.")
+            };
         }
         catch (Exception ex)
         {
-            return (false, $"Kaldırıcı başlatılamadı: {ex.Message}");
+            return (false, $"Kaldırma hatası: {ex.Message}");
         }
     }
 
@@ -259,7 +217,7 @@ public sealed class UninstallerService
 
         void AddFsItem(string path, string category, LeftoverType type, LeftoverRisk risk)
         {
-            if (FormatHelper.IsProtectedPath(path)) return;
+            if (FormatHelper.IsProtectedPath(path) || FormatHelper.HasReparsePointInPath(path)) return;
             var norm = FormatHelper.NormalizePath(path);
             if (!seenPaths.Add(norm)) return;
 
@@ -281,7 +239,9 @@ public sealed class UninstallerService
         // 1. Remaining InstallLocation
         if (!string.IsNullOrWhiteSpace(app.InstallLocation) && Directory.Exists(app.InstallLocation))
         {
-            AddFsItem(app.InstallLocation, "Kurulum Dizini", LeftoverType.Folder, LeftoverRisk.Guvenli);
+            var leaf = Path.GetFileName(FormatHelper.NormalizePath(app.InstallLocation));
+            var risk = exactTerms.Contains(leaf, StringComparer.OrdinalIgnoreCase) ? LeftoverRisk.Guvenli : LeftoverRisk.Orta;
+            AddFsItem(app.InstallLocation, "Kurulum Dizini", LeftoverType.Folder, risk);
         }
 
         // 2. Scan known app directories (one or two levels deep for Publisher/App)
@@ -304,7 +264,7 @@ public sealed class UninstallerService
                 foreach (var dir in Directory.EnumerateDirectories(root))
                 {
                     var dirName = Path.GetFileName(dir);
-                    if (MatchesAny(dirName, exactTerms))
+                    if (exactTerms.Contains(dirName, StringComparer.OrdinalIgnoreCase))
                     {
                         AddFsItem(dir, label, LeftoverType.Folder, LeftoverRisk.Guvenli);
                     }
@@ -316,7 +276,7 @@ public sealed class UninstallerService
                         {
                             foreach (var child in Directory.EnumerateDirectories(dir))
                             {
-                                if (MatchesAny(Path.GetFileName(child), exactTerms))
+                                if (exactTerms.Contains(Path.GetFileName(child), StringComparer.OrdinalIgnoreCase))
                                 {
                                     AddFsItem(child, label, LeftoverType.Folder, LeftoverRisk.Guvenli);
                                     foundSpecificChild = true;
@@ -346,10 +306,10 @@ public sealed class UninstallerService
         {
             try
             {
-                foreach (var file in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
+                foreach (var file in Directory.EnumerateFiles(root, "*.lnk", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
                 {
                     var fname = Path.GetFileNameWithoutExtension(file);
-                    if (MatchesAny(fname, exactTerms))
+                    if (exactTerms.Contains(fname, StringComparer.OrdinalIgnoreCase))
                         AddFsItem(file, "Başlat / Masaüstü Kısayolları", LeftoverType.Shortcut, LeftoverRisk.Guvenli);
                 }
             }
@@ -377,6 +337,12 @@ public sealed class UninstallerService
             }
         }
 
+        if (!string.IsNullOrEmpty(app.RegistryKeyPath) && leftovers.Any(item =>
+                item.Type == LeftoverType.RegistryKey && item.Path.Equals(app.RegistryKeyPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            // A vendor uninstaller can return zero even if the user cancelled in its own UI.
+            foreach (var leftover in leftovers) leftover.IsSelected = false;
+        }
         return leftovers;
     }
 
@@ -409,7 +375,7 @@ public sealed class UninstallerService
                 }
 
                 var fullDisplay = $@"{prefix}\{subPath}\{name}";
-                if (MatchesAny(name, exactTerms))
+                if (exactTerms.Contains(name, StringComparer.OrdinalIgnoreCase))
                 {
                     if (seen.Add(fullDisplay))
                     {
@@ -433,7 +399,7 @@ public sealed class UninstallerService
                         {
                             foreach (var child in pubKey.GetSubKeyNames())
                             {
-                                if (MatchesAny(child, exactTerms))
+                                if (exactTerms.Contains(child, StringComparer.OrdinalIgnoreCase))
                                 {
                                     var childFull = $@"{fullDisplay}\{child}";
                                     if (seen.Add(childFull))
@@ -471,63 +437,46 @@ public sealed class UninstallerService
         catch { }
     }
 
-    public Task<(int cleanedCount, int failedCount, long freedBytes, string? backupFile)> CleanLeftoversAsync(
+    public async Task<(int cleanedCount, int failedCount, long freedBytes, string? backupFile)> CleanLeftoversAsync(IEnumerable<LeftoverItem> selectedItems)
+    {
+        var result = await CleanLeftoverItemsAsync(selectedItems);
+        return (result.cleaned.Count, result.failedCount, result.freedBytes, result.backupFile);
+    }
+
+    internal Task<(List<LeftoverItem> cleaned, int failedCount, long freedBytes, string? backupFile)> CleanLeftoverItemsAsync(
         IEnumerable<LeftoverItem> selectedItems)
     {
-        return Task.Run(() =>
+        var items = selectedItems.Where(item => item.IsSelected).ToArray();
+        return Task.Run(async () =>
         {
-            var items = selectedItems.Where(i => i.IsSelected).ToList();
-            int cleaned = 0;
-            int failed = 0;
+            var cleaned = new List<LeftoverItem>();
             long freed = 0;
-            string? backupPath = null;
-
-            // Backup registry keys before deletion
-            var regItems = items.Where(i => i.Type == LeftoverType.RegistryKey).ToList();
-            if (regItems.Count > 0)
-            {
-                backupPath = Path.Combine(_backupsDir, $"UninstallReg_{DateTime.Now:yyyyMMdd_HHmmss}.reg");
-                BackupRegistryKeys(regItems.Select(r => r.Path), backupPath);
-            }
+            var registryPaths = items.Where(item => item.Type == LeftoverType.RegistryKey).Select(item => item.Path).ToArray();
+            string? backup = registryPaths.Length == 0 ? null :
+                await RegistryBackupService.CreateAsync(_backupsDir, "UninstallReg", registryPaths);
 
             foreach (var item in items)
             {
                 try
                 {
-                    if (item.Type == LeftoverType.Folder)
+                    if (item.Type == LeftoverType.RegistryKey)
                     {
-                        if (FormatHelper.IsProtectedPath(item.Path)) { failed++; continue; }
-                        if (Directory.Exists(item.Path))
-                        {
-                            Directory.Delete(item.Path, true);
-                            freed += item.SizeBytes;
-                        }
-                        cleaned++;
+                        if (!DeleteRegistryPath(item.Path)) continue;
                     }
-                    else if (item.Type is LeftoverType.File or LeftoverType.Shortcut)
+                    else
                     {
-                        if (File.Exists(item.Path))
-                        {
-                            File.Delete(item.Path);
-                            freed += item.SizeBytes;
-                        }
-                        cleaned++;
-                    }
-                    else if (item.Type == LeftoverType.RegistryKey)
-                    {
-                        if (DeleteRegistryPath(item.Path))
-                            cleaned++;
+                        if (FormatHelper.IsProtectedPath(item.Path) || FormatHelper.HasReparsePointInPath(item.Path)) continue;
+                        if (item.Type == LeftoverType.Folder)
+                            Directory.Delete(item.Path, recursive: true);
                         else
-                            failed++;
+                            File.Delete(item.Path);
+                        freed += item.SizeBytes;
                     }
+                    cleaned.Add(item);
                 }
-                catch
-                {
-                    failed++;
-                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
             }
-
-            return (cleaned, failed, freed, backupPath);
+            return (cleaned, items.Length - cleaned.Count, freed, backup);
         });
     }
 
@@ -547,11 +496,11 @@ public sealed class UninstallerService
         if (baseName.Length >= 4 && !ExcludedGenericTerms.Contains(baseName))
             exact.Add(baseName);
 
-        if (!string.IsNullOrWhiteSpace(app.InstallLocation))
+        if (!string.IsNullOrWhiteSpace(app.InstallLocation) && !FormatHelper.IsProtectedPath(app.InstallLocation))
         {
             var folderName = Path.GetFileName(FormatHelper.NormalizePath(app.InstallLocation));
             if (folderName.Length >= 4 && !ExcludedGenericTerms.Contains(folderName))
-                exact.Add(folderName);
+                broad.Add(folderName);
         }
 
         // Single distinctive words from app name (>= 5 chars)
@@ -559,7 +508,7 @@ public sealed class UninstallerService
         {
             var cleanT = t.Trim('.', ',', '-', '_');
             if (cleanT.Length >= 5 && !ExcludedGenericTerms.Contains(cleanT))
-                exact.Add(cleanT);
+                broad.Add(cleanT);
         }
 
         // Publisher name (kept in broad/medium risk)
@@ -570,6 +519,7 @@ public sealed class UninstallerService
                 broad.Add(pubClean);
         }
 
+        broad.UnionWith(exact);
         return (exact.ToList(), broad.ToList());
     }
 
@@ -588,6 +538,26 @@ public sealed class UninstallerService
         return false;
     }
 
+    internal static (string exe, string args) GetUninstallerCommand(string command)
+    {
+        var (exe, args) = SplitCommandLine(command);
+        exe = Environment.ExpandEnvironmentVariables(exe);
+        var name = Path.GetFileName(exe);
+        bool msi = name.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("msiexec", StringComparison.OrdinalIgnoreCase);
+        if (msi)
+        {
+            exe = Path.Combine(Environment.SystemDirectory, "msiexec.exe");
+            args = Regex.Replace(args, """(?:"[^"]*"|[^\s"]+)+""", match =>
+            {
+                var token = match.Value;
+                return token.StartsWith("/I", StringComparison.OrdinalIgnoreCase) &&
+                       (token.Length == 2 || token[2] is '{' or '"') ? "/X" + token[2..] : token;
+            });
+        }
+        return (exe, args);
+    }
+
     private static (string exe, string args) SplitCommandLine(string cmd)
     {
         cmd = cmd.Trim();
@@ -598,10 +568,10 @@ public sealed class UninstallerService
                 return (cmd[1..endQuote], cmd[(endQuote + 1)..].Trim());
         }
 
-        var exeIdx = cmd.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-        if (exeIdx > 0)
+        var exeEnd = Regex.Match(cmd, @"^(?:msiexec(?=\s)|.*?\.exe(?=\s|$))", RegexOptions.IgnoreCase);
+        if (exeEnd.Success)
         {
-            var splitAt = exeIdx + 4;
+            var splitAt = exeEnd.Length;
             return (cmd[..splitAt].Trim(), cmd[splitAt..].Trim());
         }
 
@@ -629,7 +599,7 @@ public sealed class UninstallerService
         try
         {
             using var baseKey = RegistryKey.OpenBaseKey(hive, view);
-            baseKey.DeleteSubKeyTree(subPath, throwOnMissingSubKey: false);
+            baseKey.DeleteSubKeyTree(subPath);
             return true;
         }
         catch { return false; }
@@ -663,52 +633,5 @@ public sealed class UninstallerService
             default:
                 return false;
         }
-    }
-
-    private static void BackupRegistryKeys(IEnumerable<string> prefixedPaths, string outputFile)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("Windows Registry Editor Version 5.00");
-        sb.AppendLine();
-
-        foreach (var p in prefixedPaths)
-        {
-            var regExePath = p.StartsWith("HKCU\\", StringComparison.OrdinalIgnoreCase)
-                ? @"HKEY_CURRENT_USER\" + p[5..]
-                : p.StartsWith("HKLM64\\", StringComparison.OrdinalIgnoreCase)
-                    ? @"HKEY_LOCAL_MACHINE\" + p[7..]
-                    : p.StartsWith("HKLM32\\", StringComparison.OrdinalIgnoreCase)
-                        ? @"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\" + p[7..].Replace(@"SOFTWARE\", "", StringComparison.OrdinalIgnoreCase)
-                        : null;
-
-            if (regExePath is null) continue;
-
-            try
-            {
-                var tempFile = Path.GetTempFileName();
-                var viewFlag = p.StartsWith("HKLM32\\", StringComparison.OrdinalIgnoreCase) ? "/reg:32" : "/reg:64";
-                var psi = new ProcessStartInfo("reg.exe", $"export \"{regExePath}\" \"{tempFile}\" /y {viewFlag}")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var proc = Process.Start(psi);
-                proc?.WaitForExit(3000);
-                if (File.Exists(tempFile))
-                {
-                    var text = File.ReadAllText(tempFile);
-                    text = text.Replace("Windows Registry Editor Version 5.00", "").Trim();
-                    if (!string.IsNullOrWhiteSpace(text))
-                    {
-                        sb.AppendLine(text);
-                        sb.AppendLine();
-                    }
-                    File.Delete(tempFile);
-                }
-            }
-            catch { }
-        }
-
-        File.WriteAllText(outputFile, sb.ToString(), Encoding.Unicode);
     }
 }

@@ -73,6 +73,9 @@ public sealed class AppCatalogService
     public List<string> LoadProfileIds(string filePath)
     {
         var json = File.ReadAllText(filePath);
-        return JsonSerializer.Deserialize<List<string>>(json, JsonOptions) ?? new List<string>();
+        var ids = JsonSerializer.Deserialize<List<string>>(json, JsonOptions);
+        if (ids is null || ids.Any(string.IsNullOrWhiteSpace))
+            throw new InvalidDataException("Profil geçerli paket kimlikleri içermiyor.");
+        return ids.Select(id => id.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 }

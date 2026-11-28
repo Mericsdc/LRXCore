@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.IO;
-using System.Text;
 using LRXCore.Models;
 using Microsoft.Win32;
 
@@ -93,9 +91,9 @@ public sealed class RegistryCleanerService
                         if (uninstall.Contains("msiexec", StringComparison.OrdinalIgnoreCase))
                             continue;
 
-                        var exe = ExtractExecutablePath(uninstall);
-                        bool exeMissing = !string.IsNullOrEmpty(exe) && exe.Contains(":\\") && !File.Exists(exe);
-                        bool locMissing = !string.IsNullOrWhiteSpace(installLoc) && installLoc.Contains(":\\") && !Directory.Exists(installLoc);
+                        var exe = StartupService.ResolveCommandTarget(uninstall);
+                        bool exeMissing = IsMissingLocalPath(exe);
+                        bool locMissing = IsMissingLocalPath(installLoc);
 
                         if (exeMissing && (string.IsNullOrWhiteSpace(installLoc) || locMissing))
                         {
@@ -138,8 +136,8 @@ public sealed class RegistryCleanerService
                     var raw = key.GetValue(valName)?.ToString();
                     if (string.IsNullOrWhiteSpace(raw)) continue;
 
-                    var exe = ExtractExecutablePath(Environment.ExpandEnvironmentVariables(raw));
-                    if (!string.IsNullOrEmpty(exe) && exe.Contains(":\\") && !File.Exists(exe))
+                    var exe = StartupService.ResolveCommandTarget(raw);
+                    if (IsMissingLocalPath(exe))
                     {
                         issues.Add(new RegistryIssue
                         {
@@ -178,7 +176,7 @@ public sealed class RegistryCleanerService
                 if (dllPath.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase))
                     continue; // Leave core Windows entries untouched
 
-                if (!File.Exists(dllPath))
+                if (IsMissingLocalPath(dllPath))
                 {
                     issues.Add(new RegistryIssue
                     {
@@ -214,8 +212,8 @@ public sealed class RegistryCleanerService
                         var raw = sub?.GetValue("")?.ToString();
                         if (string.IsNullOrWhiteSpace(raw)) continue;
 
-                        var exe = ExtractExecutablePath(Environment.ExpandEnvironmentVariables(raw));
-                        if (!string.IsNullOrEmpty(exe) && exe.Contains(":\\") && !File.Exists(exe))
+                        var exe = StartupService.ResolveCommandTarget(raw);
+                        if (IsMissingLocalPath(exe))
                         {
                             issues.Add(new RegistryIssue
                             {
@@ -254,7 +252,7 @@ public sealed class RegistryCleanerService
                 var exePath = valName[..(idx + 4)];
                 if (exePath.Contains(":\\") &&
                     !exePath.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase) &&
-                    !File.Exists(exePath))
+                    IsMissingLocalPath(exePath))
                 {
                     issues.Add(new RegistryIssue
                     {
@@ -298,7 +296,7 @@ public sealed class RegistryCleanerService
                 if (appPath.Contains(":\\") &&
                     !appPath.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase) &&
                     !appPath.StartsWith("%", StringComparison.Ordinal) &&
-                    !File.Exists(appPath))
+                    IsMissingLocalPath(appPath))
                 {
                     issues.Add(new RegistryIssue
                     {
@@ -316,44 +314,42 @@ public sealed class RegistryCleanerService
         catch { }
     }
 
-    public Task<(int cleaned, int failed, string backupFile)> BackupAndCleanAsync(IEnumerable<RegistryIssue> selectedIssues)
+    public async Task<(int cleaned, int failed, string backupFile)> BackupAndCleanAsync(IEnumerable<RegistryIssue> issues)
     {
-        return Task.Run(() =>
+        var result = await BackupAndCleanItemsAsync(issues);
+        return (result.cleaned.Count, result.failed, result.backupFile);
+    }
+
+    internal Task<(List<RegistryIssue> cleaned, int failed, string backupFile)> BackupAndCleanItemsAsync(IEnumerable<RegistryIssue> issues)
+    {
+        var selected = issues.Where(issue => issue.IsSelected).ToArray();
+        return Task.Run(async () =>
         {
-            var toClean = selectedIssues.Where(i => i.IsSelected).ToList();
-            if (toClean.Count == 0)
-                return (0, 0, string.Empty);
+            var cleaned = new List<RegistryIssue>();
+            if (selected.Length == 0)
+                return (cleaned, 0, string.Empty);
 
-            string backupPath = Path.Combine(_backupsDir, $"RegBackup_{DateTime.Now:yyyyMMdd_HHmmss}.reg");
-            CreateRegBackup(toClean, backupPath);
-
-            int cleaned = 0;
-            int failed = 0;
-
-            foreach (var issue in toClean)
+            var backup = await RegistryBackupService.CreateAsync(_backupsDir, "RegBackup",
+                selected.Select(issue => $@"{issue.RootKey}\{issue.SubKeyPath}"));
+            foreach (var issue in selected)
             {
                 try
                 {
                     var (hive, view) = ResolveHive(issue.RootKey);
                     using var baseKey = RegistryKey.OpenBaseKey(hive, view);
                     if (issue.DeleteEntireKey)
-                    {
-                        baseKey.DeleteSubKeyTree(issue.SubKeyPath, throwOnMissingSubKey: false);
-                    }
-                    else if (!string.IsNullOrEmpty(issue.ValueName))
+                        baseKey.DeleteSubKeyTree(issue.SubKeyPath);
+                    else
                     {
                         using var sub = baseKey.OpenSubKey(issue.SubKeyPath, writable: true);
-                        sub?.DeleteValue(issue.ValueName, throwOnMissingValue: false);
+                        if (sub is null || issue.ValueName is null) continue;
+                        sub.DeleteValue(issue.ValueName);
                     }
-                    cleaned++;
+                    cleaned.Add(issue);
                 }
-                catch
-                {
-                    failed++;
-                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException) { }
             }
-
-            return (cleaned, failed, backupPath);
+            return (cleaned, selected.Length - cleaned.Count, backup);
         });
     }
 
@@ -375,76 +371,8 @@ public sealed class RegistryCleanerService
             .ToList();
     }
 
-    public async Task<(bool success, string message)> RestoreBackupAsync(string regFilePath)
-    {
-        if (!File.Exists(regFilePath))
-            return (false, "Yedek dosyası bulunamadı.");
-
-        var psi = new ProcessStartInfo("reg.exe", $"import \"{regFilePath}\"")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardError = true
-        };
-        using var proc = Process.Start(psi);
-        if (proc is null) return (false, "reg.exe başlatılamadı.");
-        var err = await proc.StandardError.ReadToEndAsync();
-        await proc.WaitForExitAsync();
-        return proc.ExitCode == 0
-            ? (true, "Kayıt defteri yedeği başarıyla geri yüklendi.")
-            : (false, $"Geri yükleme hatası: {err}");
-    }
-
-    private static void CreateRegBackup(List<RegistryIssue> issues, string backupPath)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("Windows Registry Editor Version 5.00");
-        sb.AppendLine();
-
-        var distinctKeys = issues
-            .Select(i => (i.RootKey, i.SubKeyPath))
-            .Distinct()
-            .ToList();
-
-        foreach (var (rootKey, subPath) in distinctKeys)
-        {
-            var regExeRoot = rootKey switch
-            {
-                "HKCU" => @"HKEY_CURRENT_USER\" + subPath,
-                "HKLM64" => @"HKEY_LOCAL_MACHINE\" + subPath,
-                "HKLM32" => @"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\" +
-                            (subPath.StartsWith(@"SOFTWARE\", StringComparison.OrdinalIgnoreCase) ? subPath[9..] : subPath),
-                _ => null
-            };
-            if (regExeRoot is null) continue;
-
-            try
-            {
-                var tmp = Path.GetTempFileName();
-                var flag = rootKey == "HKLM32" ? "/reg:32" : "/reg:64";
-                var psi = new ProcessStartInfo("reg.exe", $"export \"{regExeRoot}\" \"{tmp}\" /y {flag}")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var p = Process.Start(psi);
-                p?.WaitForExit(3000);
-                if (File.Exists(tmp))
-                {
-                    var text = File.ReadAllText(tmp).Replace("Windows Registry Editor Version 5.00", "").Trim();
-                    if (!string.IsNullOrWhiteSpace(text))
-                    {
-                        sb.AppendLine(text);
-                        sb.AppendLine();
-                    }
-                    File.Delete(tmp);
-                }
-            }
-            catch { }
-        }
-
-        File.WriteAllText(backupPath, sb.ToString(), Encoding.Unicode);
-    }
+    public Task<(bool success, string message)> RestoreBackupAsync(string regFilePath) =>
+        RegistryBackupService.RestoreAsync(regFilePath);
 
     private static (RegistryHive hive, RegistryView view) ResolveHive(string rootKey) => rootKey switch
     {
@@ -453,23 +381,13 @@ public sealed class RegistryCleanerService
         _ => (RegistryHive.LocalMachine, RegistryView.Registry64)
     };
 
-    private static string ExtractExecutablePath(string command)
+    private static bool IsMissingLocalPath(string? path)
     {
-        command = command.Trim();
-        if (command.StartsWith('"'))
-        {
-            int end = command.IndexOf('"', 1);
-            if (end > 1) return command[1..end];
-        }
-
-        int exeIdx = command.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-        if (exeIdx > 0)
-            return command[..(exeIdx + 4)].Trim();
-
-        int dllIdx = command.IndexOf(".dll", StringComparison.OrdinalIgnoreCase);
-        if (dllIdx > 0)
-            return command[..(dllIdx + 4)].Trim();
-
-        return command;
+        string? local = StartupService.LocalPath(path);
+        if (local is null || !Directory.Exists(Path.GetPathRoot(local))) return false;
+        try { _ = File.GetAttributes(local); return false; }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
 }

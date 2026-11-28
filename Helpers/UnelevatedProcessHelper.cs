@@ -4,6 +4,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
+using LRXCore.Services;
 
 namespace LRXCore.Helpers;
 
@@ -29,31 +31,34 @@ public static class UnelevatedProcessHelper
     }
 
     public static async Task<int> RunWingetUnelevatedAsync(
-        string wingetArguments,
+        IReadOnlyList<string> wingetArguments,
         Action<string>? onLine,
         CancellationToken ct = default)
     {
         if (!IsCurrentProcessElevated())
         {
-            return await RunDirectAsync("winget.exe", wingetArguments, onLine, ct);
+            return await WingetService.RunWingetProcessAsync(wingetArguments, onLine, ct);
         }
 
-        string id = Guid.NewGuid().ToString("N")[..10];
-        string tempDir = Path.GetTempPath();
-        string cmdPath = Path.Combine(tempDir, $"lrx_winget_{id}.cmd");
-        string logPath = Path.Combine(tempDir, $"lrx_winget_{id}.log");
-
-        // Write UTF-8 without BOM so cmd.exe parses @echo off cleanly
-        var scriptContent =
-            "@echo off\r\n" +
-            "chcp 65001 >nul\r\n" +
-            $"winget.exe {wingetArguments} > \"{logPath}\" 2>&1\r\n" +
-            "exit /b %ERRORLEVEL%\r\n";
-
-        await File.WriteAllTextAsync(cmdPath, scriptContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), ct);
-        // Pre-create empty log file so tailing FileStream can open it immediately
-        await File.WriteAllTextAsync(logPath, string.Empty, new UTF8Encoding(false), ct);
-
+        ct.ThrowIfCancellationRequested();
+        string logPath = Path.Combine(Path.GetTempPath(), $"lrx_winget_{Guid.NewGuid():N}.log");
+        string payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new { Arguments = wingetArguments, Log = logPath }));
+        // The fixed wrapper relays output across user sessions. Package IDs and paths travel only as data.
+        string script = """
+            $ErrorActionPreference = 'Stop'
+            $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('PAYLOAD')) | ConvertFrom-Json
+            $packageArgs = [string[]]$p.Arguments
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $writer = [IO.StreamWriter]::new([IO.File]::Open($p.Log, 'Open', 'Write', 'ReadWrite'), [Console]::OutputEncoding)
+            $writer.AutoFlush = $true
+            try {
+                $ErrorActionPreference = 'Continue'
+                & winget.exe @packageArgs 2>&1 | ForEach-Object { $writer.WriteLine([string]$_) }
+                if ($null -eq $LASTEXITCODE) { exit 1 }
+                exit $LASTEXITCODE
+            } finally { $writer.Dispose() }
+            """.Replace("PAYLOAD", payload, StringComparison.Ordinal);
+        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         IntPtr hShellProc = IntPtr.Zero;
         IntPtr hShellToken = IntPtr.Zero;
         IntPtr hPrimaryToken = IntPtr.Zero;
@@ -61,6 +66,7 @@ public static class UnelevatedProcessHelper
 
         try
         {
+            using (File.Open(logPath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite)) { }
             EnablePrivilegeBestEffort("SeIncreaseQuotaPrivilege");
 
             uint shellPid = GetDesktopShellPid();
@@ -86,8 +92,8 @@ public static class UnelevatedProcessHelper
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Standart kullanıcı belirteci çoğaltılamadı.");
             }
 
-            string cmdExe = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-            string cmdLine = $"\"{cmdExe}\" /d /c \"\"{cmdPath}\"\"";
+            string powerShell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            string commandLine = $"\"{powerShell}\" -NoProfile -NonInteractive -EncodedCommand {encoded}";
             string workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
             var si = new STARTUPINFO
@@ -100,8 +106,8 @@ public static class UnelevatedProcessHelper
             if (!CreateProcessWithTokenW(
                     hPrimaryToken,
                     0,
-                    cmdExe,
-                    cmdLine,
+                    powerShell,
+                    commandLine,
                     CREATE_NO_WINDOW,
                     IntPtr.Zero,
                     workDir,
@@ -115,19 +121,15 @@ public static class UnelevatedProcessHelper
             using var reader = new StreamReader(fs, Encoding.UTF8);
             var lineBuffer = new StringBuilder();
 
+            using var child = Process.GetProcessById((int)pi.dwProcessId);
+            using var registration = ct.Register(() =>
+            {
+                try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
+            });
             while (true)
             {
-                if (ct.IsCancellationRequested)
-                {
-                    try
-                    {
-                        using var proc = Process.GetProcessById((int)pi.dwProcessId);
-                        proc.Kill(entireProcessTree: true);
-                    }
-                    catch { }
-                    ct.ThrowIfCancellationRequested();
-                }
-
+                ct.ThrowIfCancellationRequested();
                 DrainLogReader(reader, lineBuffer, onLine, flushPartial: false);
 
                 uint waitRes = WaitForSingleObject(pi.hProcess, 0);
@@ -152,7 +154,6 @@ public static class UnelevatedProcessHelper
             if (hShellToken != IntPtr.Zero) CloseHandle(hShellToken);
             if (hShellProc != IntPtr.Zero) CloseHandle(hShellProc);
 
-            try { if (File.Exists(cmdPath)) File.Delete(cmdPath); } catch { }
             try { if (File.Exists(logPath)) File.Delete(logPath); } catch { }
         }
     }
@@ -231,49 +232,6 @@ public static class UnelevatedProcessHelper
         {
             if (hToken != IntPtr.Zero) CloseHandle(hToken);
         }
-    }
-
-    private static async Task<int> RunDirectAsync(string fileName, string arguments, Action<string>? onLine, CancellationToken ct)
-    {
-        var psi = new ProcessStartInfo(fileName, arguments)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-
-        using var proc = new Process { StartInfo = psi };
-        proc.Start();
-
-        var stdoutTask = Task.Run(async () =>
-        {
-            while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
-            {
-                var t = line.Trim();
-                if (!string.IsNullOrWhiteSpace(t) && t is not ("-" or "\\" or "|" or "/"))
-                    onLine?.Invoke(t);
-            }
-        }, ct);
-
-        var stderrTask = Task.Run(async () =>
-        {
-            while (await proc.StandardError.ReadLineAsync(ct) is { } line)
-            {
-                if (!string.IsNullOrWhiteSpace(line))
-                    onLine?.Invoke(line.Trim());
-            }
-        }, ct);
-
-        using var reg = ct.Register(() =>
-        {
-            try { if (!proc.HasExited) proc.Kill(true); } catch { }
-        });
-
-        await Task.WhenAll(stdoutTask, stderrTask, proc.WaitForExitAsync(ct));
-        return proc.ExitCode;
     }
 
     private const uint PROCESS_QUERY_INFORMATION = 0x0400;

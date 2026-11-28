@@ -15,11 +15,11 @@ public sealed class SettingsService
     public string ProfilesDirectory { get; }
     public AppSettings Current { get; private set; }
 
-    public SettingsService()
+    public SettingsService() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LRXCore")) { }
+
+    internal SettingsService(string directory)
     {
-        AppDataDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "LRXCore");
+        AppDataDirectory = directory;
         SettingsPath = Path.Combine(AppDataDirectory, "settings.json");
         BackupsDirectory = Path.Combine(AppDataDirectory, "Backups");
         ProfilesDirectory = Path.Combine(AppDataDirectory, "Profiles");
@@ -40,7 +40,14 @@ public sealed class SettingsService
                 var json = File.ReadAllText(SettingsPath);
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
                 if (loaded is not null)
+                {
+                    loaded.CustomCleanerFolders = (loaded.CustomCleanerFolders ?? [])
+                        .Where(path => !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
+                        .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (loaded.UpdateCheckIntervalHours is not (1 or 3 or 6 or 12 or 24))
+                        loaded.UpdateCheckIntervalHours = new AppSettings().UpdateCheckIntervalHours;
                     return loaded;
+                }
             }
         }
         catch
@@ -54,7 +61,13 @@ public sealed class SettingsService
     {
         Directory.CreateDirectory(AppDataDirectory);
         var json = JsonSerializer.Serialize(Current, JsonOptions);
-        File.WriteAllText(SettingsPath, json);
+        var draft = Path.Combine(AppDataDirectory, $"{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(draft, json);
+            File.Move(draft, SettingsPath, overwrite: true);
+        }
+        finally { File.Delete(draft); }
         SyncWindowsStartup(Current.StartWithWindows);
     }
 

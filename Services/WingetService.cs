@@ -8,13 +8,17 @@ namespace LRXCore.Services;
 
 public sealed class WingetService
 {
-    private const int ExitCodeAlreadyInstalledOrNoUpgrade = -1978335189; // 0x8A15002B
-    private const int ExitCodeInstallElevationProhibited = -1978335135; // 0x8A150061
+    private const int NoApplicationsFound = unchecked((int)0x8A150014);
+    private const int NoApplicableUpgrade = unchecked((int)0x8A15002B);
+    private const int AlreadyInstalled = unchecked((int)0x8A150061);
+    private const int InstallerAlreadyInstalled = unchecked((int)0x8A15010D);
 
     public static bool IsElevationProhibited(int exitCode, string combinedOutput)
     {
-        if (exitCode == ExitCodeInstallElevationProhibited)
+        if (exitCode is unchecked((int)0x8A150056) or unchecked((int)0x8A15007D))
             return true;
+        if (exitCode is 0 or AlreadyInstalled or InstallerAlreadyInstalled or NoApplicableUpgrade)
+            return false;
 
         if (string.IsNullOrWhiteSpace(combinedOutput))
             return false;
@@ -31,86 +35,74 @@ public sealed class WingetService
         Action<string>? onLog,
         CancellationToken ct = default)
     {
-        var args = new StringBuilder();
-        args.Append($"install --id \"{wingetId}\" --exact --silent --accept-package-agreements --accept-source-agreements");
-        if (string.Equals(source, "msstore", StringComparison.OrdinalIgnoreCase))
-            args.Append(" --source msstore");
-
-        var (exitCode, joined) = await RunWithUnelevatedFallbackAsync(args.ToString(), onLog, ct);
-
-        if (exitCode == ExitCodeAlreadyInstalledOrNoUpgrade ||
-            joined.Contains("already installed", StringComparison.OrdinalIgnoreCase) ||
-            joined.Contains("zaten yüklü", StringComparison.OrdinalIgnoreCase) ||
-            joined.Contains("No available upgrade found", StringComparison.OrdinalIgnoreCase))
+        var (exitCode, message) = await RunPackageAsync("install", wingetId, source, onLog, ct);
+        return exitCode switch
         {
-            return (true, true, "Zaten kurulu");
-        }
-
-        if (exitCode == 0)
-            return (true, false, "Başarıyla kuruldu");
-
-        return (false, false, $"Çıkış kodu: {exitCode}");
+            NoApplicableUpgrade or AlreadyInstalled or InstallerAlreadyInstalled => (true, true, "Zaten kurulu"),
+            0 => (true, false, "Başarıyla kuruldu"),
+            _ => (false, false, message)
+        };
     }
 
     public async Task<List<AppUpdateItem>> CheckUpdatesAsync(CancellationToken ct = default)
     {
-        var lines = new List<string>();
-        await RunWingetProcessAsync("upgrade --accept-source-agreements", line => lines.Add(line), ct, preserveCarriageReturns: true);
-        var raw = string.Join("\n", lines);
-        return ParseUpgradeOutput(raw);
+        string output = "";
+        var errors = new List<string>();
+        int code = await RunWingetProcessAsync(["upgrade", "--accept-source-agreements"], text => output = text,
+            ct, preserveCarriageReturns: true, onError: errors.Add);
+        if (code is NoApplicationsFound or NoApplicableUpgrade) return [];
+        if (code != 0)
+        {
+            string detail = errors.LastOrDefault() ?? output.Trim().Split('\n').LastOrDefault()?.Trim() ?? "";
+            throw new InvalidOperationException($"WinGet tarama hatası (0x{code:X8}). {detail}".TrimEnd());
+        }
+        return ParseUpgradeOutput(output);
     }
 
     public async Task<(bool success, string message)> UpgradePackageAsync(
-        string wingetId,
-        string source,
-        Action<string>? onLog,
-        CancellationToken ct = default)
+        string wingetId, string source, Action<string>? onLog, CancellationToken ct = default)
     {
-        var args = new StringBuilder();
-        args.Append($"upgrade --id \"{wingetId}\" --exact --silent --accept-package-agreements --accept-source-agreements");
-        if (string.Equals(source, "msstore", StringComparison.OrdinalIgnoreCase))
-            args.Append(" --source msstore");
-
-        var (exitCode, _) = await RunWithUnelevatedFallbackAsync(args.ToString(), onLog, ct);
-        return exitCode == 0
-            ? (true, "Güncellendi")
-            : (false, $"Hata kodu: {exitCode}");
+        var (code, message) = await RunPackageAsync("upgrade", wingetId, source, onLog, ct);
+        return code switch
+        {
+            0 => (true, "Güncellendi"),
+            NoApplicableUpgrade => (true, "Zaten güncel"),
+            _ => (false, message)
+        };
     }
 
-    private static async Task<(int exitCode, string joinedOutput)> RunWithUnelevatedFallbackAsync(
-        string args,
-        Action<string>? onLog,
-        CancellationToken ct)
+    private static async Task<(int code, string message)> RunPackageAsync(
+        string operation, string id, string source, Action<string>? onLog, CancellationToken ct)
     {
-        var outputLines = new List<string>();
-        var exitCode = await RunWingetProcessAsync(args, line =>
+        List<string> args = [operation, "--id", id, "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements"];
+        if (!string.IsNullOrWhiteSpace(source) && (operation == "upgrade" || !source.Equals("winget", StringComparison.OrdinalIgnoreCase)))
+            args.AddRange(["--source", source]);
+        var output = new List<string>();
+        void Log(string line)
         {
-            outputLines.Add(line);
-            onLog?.Invoke(line);
-        }, ct);
-
-        var joined = string.Join("\n", outputLines);
-
-        if (exitCode != 0 && IsElevationProhibited(exitCode, joined))
-        {
-            onLog?.Invoke("Yönetici kısıtlaması tespit edildi — standart kullanıcı (yönetici olmayan) modunda otomatik yeniden deneniyor...");
-            outputLines.Clear();
-            try
+            lock (output)
             {
-                exitCode = await UnelevatedProcessHelper.RunWingetUnelevatedAsync(args, line =>
-                {
-                    outputLines.Add(line);
-                    onLog?.Invoke(line);
-                }, ct);
-                joined = string.Join("\n", outputLines);
-            }
-            catch (Exception ex)
-            {
-                onLog?.Invoke($"Standart kullanıcı modunda başlatılamadı: {ex.Message}");
+                output.Add(line);
+                onLog?.Invoke(line);
             }
         }
 
-        return (exitCode, joined);
+        try
+        {
+            int code = await RunWingetProcessAsync(args, Log, ct);
+            if (code != 0 && IsElevationProhibited(code, string.Join("\n", output)) && UnelevatedProcessHelper.IsCurrentProcessElevated())
+            {
+                onLog?.Invoke("Paket standart kullanıcı oturumunda yeniden deneniyor...");
+                output.Clear();
+                code = await UnelevatedProcessHelper.RunWingetUnelevatedAsync(args, Log, ct);
+            }
+            return (code, $"WinGet (0x{code:X8}). {output.LastOrDefault()}".TrimEnd());
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or System.IO.IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return (-1, $"WinGet çalıştırılamadı. {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -213,22 +205,27 @@ public sealed class WingetService
 
         // Column headers are separated by 2+ spaces in winget tables (handles localized multi-word headers if any)
         var matches = Regex.Matches(headerLine, @"\S+(?:\s\S+)*");
+        var words = Regex.Matches(headerLine, @"\S+");
+        if (matches.Count < 5 && words.Count == 5)
+            matches = words;
+        else if (matches.Count < 4 && words.Count == 4)
+            matches = words;
         foreach (Match m in matches)
             offsets.Add(m.Index);
 
         return offsets;
     }
 
-    private static async Task<int> RunWingetProcessAsync(
-        string arguments,
+    internal static async Task<int> RunWingetProcessAsync(
+        IReadOnlyList<string> arguments,
         Action<string>? onLine,
         CancellationToken ct,
-        bool preserveCarriageReturns = false)
+        bool preserveCarriageReturns = false,
+        Action<string>? onError = null)
     {
         var psi = new ProcessStartInfo
         {
             FileName = "winget.exe",
-            Arguments = arguments,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -237,6 +234,8 @@ public sealed class WingetService
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        foreach (var arg in arguments) psi.ArgumentList.Add(arg);
+        ct.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         process.Start();
 
@@ -263,7 +262,7 @@ public sealed class WingetService
             while (await process.StandardError.ReadLineAsync(ct) is { } line)
             {
                 if (!string.IsNullOrWhiteSpace(line))
-                    onLine?.Invoke(line.Trim());
+                    (onError ?? onLine)?.Invoke(line.Trim());
             }
         }, ct);
 

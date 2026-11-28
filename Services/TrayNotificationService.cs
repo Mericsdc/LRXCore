@@ -11,7 +11,8 @@ public sealed class TrayNotificationService : IDisposable
     private readonly SettingsService _settingsService;
     private readonly SelfUpdateService _selfUpdateService;
     private readonly WinForms.NotifyIcon _notifyIcon;
-    private System.Threading.Timer? _timer;
+    private readonly System.Windows.Threading.DispatcherTimer _timer = new();
+    private bool _disposed;
     private Drawing.Icon? _trayIcon;
     private IntPtr _iconHandle;
     private int _isChecking;
@@ -50,36 +51,35 @@ public sealed class TrayNotificationService : IDisposable
             OpenUpdatesViewRequested?.Invoke();
         };
 
+        _timer.Tick += async (_, _) => await CheckUpdatesAndNotifyAsync();
         ApplySettings(_settingsService.Current);
     }
 
     public void ApplySettings(AppSettings settings)
     {
-        _timer?.Dispose();
-        _timer = null;
-
-        if (settings.AutoCheckUpdates)
+        _timer.Stop();
+        if (settings.AutoCheckUpdates && !_disposed)
         {
-            var interval = TimeSpan.FromHours(Math.Clamp(settings.UpdateCheckIntervalHours, 1, 24));
-            _timer = new System.Threading.Timer(
-                _ => _ = CheckUpdatesAndNotifyAsync(showIfEmpty: false),
-                null,
-                interval,
-                interval);
+            _timer.Interval = TimeSpan.FromHours(Math.Clamp(settings.UpdateCheckIntervalHours, 1, 24));
+            _timer.Start();
         }
     }
 
     public async Task CheckUpdatesAndNotifyAsync(bool showIfEmpty = false)
     {
-        if (Interlocked.CompareExchange(ref _isChecking, 1, 0) != 0)
+        if (_disposed || Interlocked.CompareExchange(ref _isChecking, 1, 0) != 0)
             return;
 
         try
         {
-            var updates = await _wingetService.CheckUpdatesAsync();
-            UpdatesDetected?.Invoke(updates);
-
+            List<AppUpdateItem>? updates = null;
+            string? scanError = null;
+            try { updates = await _wingetService.CheckUpdatesAsync(); }
+            catch (Exception ex) { scanError = ex.Message; }
+            if (_disposed) return;
+            if (updates is not null) UpdatesDetected?.Invoke(updates);
             var selfUpdate = await _selfUpdateService.CheckForUpdateAsync();
+            if (_disposed) return;
             if (selfUpdate.IsUpdateAvailable)
             {
                 SelfUpdateDetected?.Invoke(selfUpdate);
@@ -89,7 +89,7 @@ public sealed class TrayNotificationService : IDisposable
                     "LRX Core için yeni sürüm bulundu. Güncellemek için tıklayın.",
                     WinForms.ToolTipIcon.Info);
             }
-            else if (updates.Count > 0)
+            else if (updates is { Count: > 0 })
             {
                 var sampleNames = string.Join(", ", updates.Take(3).Select(u => u.Name));
                 var extra = updates.Count > 3 ? $" ve +{updates.Count - 3} diğer" : "";
@@ -98,6 +98,11 @@ public sealed class TrayNotificationService : IDisposable
                     "LRX Core — Güncelleme Mevcut",
                     $"{updates.Count} uygulama için güncelleme geldi ({sampleNames}{extra}). Güncellemek ister misiniz?",
                     WinForms.ToolTipIcon.Info);
+            }
+            else if (showIfEmpty && (scanError is not null || !selfUpdate.CheckSucceeded))
+            {
+                _notifyIcon.ShowBalloonTip(4000, "Güncelleme kontrolü tamamlanamadı",
+                    scanError ?? selfUpdate.StatusMessage, WinForms.ToolTipIcon.Warning);
             }
             else if (showIfEmpty)
             {
@@ -187,8 +192,8 @@ public sealed class TrayNotificationService : IDisposable
 
     public void Dispose()
     {
-        _timer?.Dispose();
-        _timer = null;
+        _disposed = true;
+        _timer.Stop();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _trayIcon?.Dispose();

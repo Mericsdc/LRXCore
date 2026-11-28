@@ -49,6 +49,7 @@
             <CheckBox Grid.Column="1"
                       Content="Sistem bileşenlerini ve gizli girdileri de göster"
                       IsChecked="{Binding IncludeSystemComponents}"
+                      IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
                       Margin="16,0,0,0"
                       VerticalAlignment="Center" />
 

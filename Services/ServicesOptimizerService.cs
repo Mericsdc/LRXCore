@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Management;
 using System.Text.Json;
@@ -260,43 +259,51 @@ public sealed class ServicesOptimizerService
         if (items.Count == 0)
             return (0, 0, string.Empty);
 
-        // Save snapshot before changing any service
-        var snapshot = items.Select(i => new ServiceSnapshotEntry
-        {
-            ServiceName = i.ServiceName,
-            OriginalStartMode = i.CurrentStartMode,
-            WasDelayedAuto = IsDelayedAutoStart(i.ServiceName)
-        }).ToList();
-
-        string snapshotPath = Path.Combine(_backupsDir, $"ServicesSnapshot_{DateTime.Now:yyyyMMdd_HHmmss}.json");
-        await File.WriteAllTextAsync(snapshotPath, JsonSerializer.Serialize(snapshot, JsonOptions));
-
-        int changed = 0;
-        int failed = 0;
-
+        var live = (await ScanServicesAsync()).ToDictionary(service => service.ServiceName, StringComparer.OrdinalIgnoreCase);
+        var snapshot = new List<ServiceSnapshotEntry>();
         foreach (var item in items)
         {
+            if (!live.TryGetValue(item.ServiceName, out var service) ||
+                service.CurrentState is not ("Running" or "Stopped") ||
+                service.CurrentStartMode is not ("Auto" or "Manual" or "Disabled"))
+                continue;
+            snapshot.Add(new ServiceSnapshotEntry
+            {
+                ServiceName = item.ServiceName,
+                OriginalStartMode = service.CurrentStartMode,
+                WasDelayedAuto = IsDelayedAutoStart(item.ServiceName),
+                WasRunning = service.CurrentState == "Running"
+            });
+        }
+        if (snapshot.Count == 0) return (0, items.Count, string.Empty);
+        string snapshotPath = Path.Combine(_backupsDir, $"ServicesSnapshot_{DateTime.Now:yyyyMMdd_HHmmss_fffffff}_{Guid.NewGuid():N}.json");
+        string draft = snapshotPath + ".tmp";
+        try
+        {
+            await File.WriteAllTextAsync(draft, JsonSerializer.Serialize(snapshot, JsonOptions));
+            File.Move(draft, snapshotPath);
+        }
+        finally { File.Delete(draft); }
+
+        int changed = 0;
+        var eligible = snapshot.ToDictionary(entry => entry.ServiceName, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            if (!eligible.TryGetValue(item.ServiceName, out var entry)) continue;
             var action = sleepOnly ? ServiceActionType.SleepManual : item.RecommendedAction;
-            string scStart = action == ServiceActionType.Disable ? "disabled" : "demand";
-
-            if (item.CurrentState.Equals("Running", StringComparison.OrdinalIgnoreCase))
-                await RunScAsync($"stop \"{item.ServiceName}\"");
-
-            int code = await RunScAsync($"config \"{item.ServiceName}\" start= {scStart}");
-            if (code == 0)
-            {
-                changed++;
-                item.CurrentStartMode = action == ServiceActionType.Disable ? "Disabled" : "Manual";
-                item.CurrentState = "Stopped";
-                item.IsAlreadyOptimized = true;
-                item.IsSelected = false;
-            }
-            else
-            {
-                failed++;
-            }
+            // Sleeping an already disabled service must never re-enable it.
+            bool disable = action == ServiceActionType.Disable || entry.OriginalStartMode == "Disabled";
+            var configured = await WindowsCommandService.RunSystemToolAsync("sc.exe", "config", item.ServiceName, "start=", disable ? "disabled" : "demand");
+            if (!configured.Succeeded) continue;
+            item.CurrentStartMode = disable ? "Disabled" : "Manual";
+            if (!await SetRunningAsync(item.ServiceName, false)) continue;
+            item.CurrentState = "Stopped";
+            item.IsAlreadyOptimized = true;
+            item.IsSelected = false;
+            changed++;
         }
 
+        int failed = items.Count - changed;
         return (changed, failed, snapshotPath);
     }
 
@@ -331,22 +338,21 @@ public sealed class ServicesOptimizerService
         {
             if (ProtectedCoreServices.Contains(entry.ServiceName)) continue;
 
-            string mode = entry.OriginalStartMode switch
+            string? mode = entry.OriginalStartMode switch
             {
                 "Auto" => entry.WasDelayedAuto ? "delayed-auto" : "auto",
                 "Disabled" => "disabled",
-                _ => "demand"
+                "Manual" => "demand",
+                _ => null
             };
 
-            if (await RunScAsync($"config \"{entry.ServiceName}\" start= {mode}") == 0)
-            {
-                if (entry.OriginalStartMode == "Auto")
-                    await RunScAsync($"start \"{entry.ServiceName}\"");
+            if (mode is null || string.IsNullOrWhiteSpace(entry.ServiceName)) continue;
+            var result = await WindowsCommandService.RunSystemToolAsync("sc.exe", "config", entry.ServiceName, "start=", mode);
+            if (result.Succeeded && (entry.WasRunning is not bool running || await SetRunningAsync(entry.ServiceName, running)))
                 restored++;
-            }
         }
 
-        return (true, restored, $"{Path.GetFileName(latest)} yedeğinden {restored} hizmet eski durumuna döndürüldü.");
+        return (true, restored, $"{Path.GetFileName(latest)} yedeğinden {restored}/{entries.Count} hizmet geri yüklendi.");
     }
 
     public bool HasAnySnapshot() =>
@@ -362,18 +368,18 @@ public sealed class ServicesOptimizerService
         catch { return false; }
     }
 
-    private static async Task<int> RunScAsync(string args)
+    private static async Task<bool> SetRunningAsync(string name, bool running)
     {
-        var psi = new ProcessStartInfo("sc.exe", args)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        using var proc = Process.Start(psi);
-        if (proc is null) return -1;
-        await proc.WaitForExitAsync();
-        return proc.ExitCode;
+        var change = await WindowsCommandService.RunSystemToolAsync("sc.exe", running ? "start" : "stop", name);
+        if (!change.Succeeded && change.ExitCode != (running ? 1056 : 1062)) return false;
+        const string wait = """
+            $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+            $service = Get-Service -Name ([System.Management.Automation.WildcardPattern]::Escape($request.Name))
+            try { $service.WaitForStatus($request.State, [TimeSpan]::FromSeconds(20)) }
+            finally { $service.Dispose() }
+            """;
+        var result = await WindowsCommandService.RunPowerShellAsync(wait,
+            JsonSerializer.Serialize(new { Name = name, State = running ? "Running" : "Stopped" }));
+        return result.Succeeded;
     }
 }

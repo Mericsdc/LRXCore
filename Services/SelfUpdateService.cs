@@ -76,6 +76,7 @@ public sealed class SelfUpdateService
                     IsUpdateAvailable = false,
                     CurrentVersion = currentStr,
                     LatestVersion = currentStr,
+                    CheckSucceeded = true,
                     StatusMessage = $"GitHub deposunda ({RepoOwner}/{RepoName}) henüz yayınlanmış bir sürüm (Release) bulunmuyor."
                 };
             }
@@ -100,6 +101,8 @@ public sealed class SelfUpdateService
             var body = root.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
             var htmlUrl = root.TryGetProperty("html_url", out var h) ? h.GetString() ?? RepoUrl : RepoUrl;
 
+            var cleanLatest = tag.Trim().TrimStart('v', 'V');
+            string installerName = $"LRXCore-Setup-{cleanLatest}.exe";
             string? assetUrl = null;
             string? assetName = null;
             long assetSize = 0;
@@ -112,25 +115,20 @@ public sealed class SelfUpdateService
                     var aUrl = a.TryGetProperty("browser_download_url", out var au) ? au.GetString() : null;
                     long aSize = a.TryGetProperty("size", out var az) && az.TryGetInt64(out var s) ? s : 0;
 
-                    if (string.IsNullOrEmpty(aUrl) || !aName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrEmpty(aUrl) || !string.Equals(aName, installerName, StringComparison.OrdinalIgnoreCase))
                         continue;
-
-                    if (aName.Contains("Setup", StringComparison.OrdinalIgnoreCase) || assetUrl is null)
-                    {
-                        assetUrl = aUrl;
-                        assetName = aName;
-                        assetSize = aSize;
-                        if (aName.Contains("Setup", StringComparison.OrdinalIgnoreCase))
-                            break;
-                    }
+                    assetUrl = aUrl;
+                    assetName = aName;
+                    assetSize = aSize;
+                    break;
                 }
             }
 
             bool newer = CompareVersions(tag, currentVer) > 0;
-            var cleanLatest = tag.Trim().TrimStart('v', 'V');
 
             return new SelfUpdateInfo
             {
+                CheckSucceeded = true,
                 IsUpdateAvailable = newer,
                 CurrentVersion = currentStr,
                 LatestVersion = cleanLatest,
@@ -145,7 +143,7 @@ public sealed class SelfUpdateService
                     : $"LRX Core güncel (v{currentStr})."
             };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -167,21 +165,17 @@ public sealed class SelfUpdateService
         Action<string>? onStatus,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(info.InstallerDownloadUrl))
-        {
-            Process.Start(new ProcessStartInfo(info.ReleasePageUrl) { UseShellExecute = true });
-            return (false, "Release içinde doğrudan .exe kurulum dosyası bulunamadı; GitHub sürüm sayfası tarayıcıda açıldı.");
-        }
-
-        var fileName = string.IsNullOrWhiteSpace(info.InstallerFileName)
-            ? $"LRXCore-Setup-{info.LatestVersion}.exe"
-            : info.InstallerFileName;
-
-        var targetPath = Path.Combine(Path.GetTempPath(), fileName);
-
+        string? targetPath = null;
+        bool launched = false;
         try
         {
-            onStatus?.Invoke($"İndiriliyor: {fileName}...");
+            if (string.IsNullOrWhiteSpace(info.InstallerDownloadUrl))
+            {
+                Process.Start(new ProcessStartInfo(info.ReleasePageUrl) { UseShellExecute = true });
+                return (false, "Kurulum paketi bulunamadı. GitHub sürüm sayfası açıldı.");
+            }
+            targetPath = Path.Combine(Path.GetTempPath(), $"LRXCore-Setup-{Guid.NewGuid():N}.exe");
+            onStatus?.Invoke($"İndiriliyor: {info.InstallerFileName}...");
             using var downloadClient = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
             downloadClient.DefaultRequestHeaders.UserAgent.ParseAdd("LRXCore-Updater/1.0");
 
@@ -189,11 +183,11 @@ public sealed class SelfUpdateService
             response.EnsureSuccessStatusCode();
 
             var totalBytes = response.Content.Headers.ContentLength ?? info.InstallerSizeBytes;
+            long readTotal = 0;
             await using (var remoteStream = await response.Content.ReadAsStreamAsync(ct))
-            await using (var localStream = File.Create(targetPath))
+            await using (var localStream = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 var buffer = new byte[81920];
-                long readTotal = 0;
                 int read;
                 while ((read = await remoteStream.ReadAsync(buffer, ct)) > 0)
                 {
@@ -204,6 +198,10 @@ public sealed class SelfUpdateService
                 }
             }
 
+            if (readTotal == 0 || (totalBytes > 0 && totalBytes != readTotal) ||
+                (info.InstallerSizeBytes > 0 && info.InstallerSizeBytes != readTotal))
+                return (false, "İndirilen kurulum paketinin boyutu sürüm bilgisiyle uyuşmuyor.");
+            ct.ThrowIfCancellationRequested();
             progress?.Report(100);
             onStatus?.Invoke("Kurulum sihirbazı sessiz güncelleme için başlatılıyor...");
 
@@ -213,17 +211,25 @@ public sealed class SelfUpdateService
                 UseShellExecute = true,
                 Verb = "runas"
             };
-            Process.Start(psi);
-            return (true, "Güncelleme başlatıldı, LRX Core yeniden açılacak.");
+            using var installer = Process.Start(psi);
+            launched = installer is not null;
+            return launched ? (true, "Güncelleme kurulumu başlatıldı.") : (false, "Kurulum başlatılamadı.");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
             return (false, "İndirme iptal edildi.");
         }
         catch (Exception ex)
         {
-            return (false, $"Güncelleme indirilemedi: {ex.Message}");
+            return (false, $"Güncelleme tamamlanamadı. {ex.Message}");
+        }
+        finally
+        {
+            if (!launched && targetPath is not null)
+            {
+                try { File.Delete(targetPath); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
     }
 }

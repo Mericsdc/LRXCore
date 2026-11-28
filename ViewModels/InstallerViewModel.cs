@@ -152,6 +152,15 @@ public sealed class InstallerViewModel : ObservableObject
             return;
         }
 
+        AddCustomItem(id, name);
+        CustomWingetId = string.Empty;
+        CustomAppName = string.Empty;
+        OnPropertyChanged(nameof(SelectedCount));
+        ApplyFilter();
+    }
+
+    private void AddCustomItem(string id, string name)
+    {
         var item = new AppCatalogItem
         {
             Id = id,
@@ -168,10 +177,6 @@ public sealed class InstallerViewModel : ObservableObject
         };
 
         AllApps.Add(item);
-        CustomWingetId = string.Empty;
-        CustomAppName = string.Empty;
-        OnPropertyChanged(nameof(SelectedCount));
-        ApplyFilter();
     }
 
     private void SaveProfile()
@@ -184,8 +189,12 @@ public sealed class InstallerViewModel : ObservableObject
         };
         if (dlg.ShowDialog() == true)
         {
-            _catalogService.SaveProfile(dlg.FileName, AllApps);
-            CurrentInstallText = $"Profil kaydedildi: {Path.GetFileName(dlg.FileName)}";
+            try
+            {
+                _catalogService.SaveProfile(dlg.FileName, AllApps);
+                CurrentInstallText = $"Profil kaydedildi: {Path.GetFileName(dlg.FileName)}";
+            }
+            catch (Exception ex) { CurrentInstallText = $"Profil kaydedilemedi. {ex.Message}"; }
         }
     }
 
@@ -198,11 +207,18 @@ public sealed class InstallerViewModel : ObservableObject
         };
         if (dlg.ShowDialog() == true)
         {
-            var ids = _catalogService.LoadProfileIds(dlg.FileName)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var app in AllApps)
-                app.IsSelected = ids.Contains(app.Id);
-            CurrentInstallText = $"Profil yüklendi ({ids.Count} uygulama seçildi).";
+            try
+            {
+                var ids = _catalogService.LoadProfileIds(dlg.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var app in AllApps)
+                    app.IsSelected = ids.Contains(app.Id);
+                foreach (var missing in ids.Except(AllApps.Select(app => app.Id), StringComparer.OrdinalIgnoreCase).ToArray())
+                    AddCustomItem(missing, missing);
+                ApplyFilter();
+                OnPropertyChanged(nameof(SelectedCount));
+                CurrentInstallText = $"Profil yüklendi ({SelectedCount} uygulama seçildi).";
+            }
+            catch (Exception ex) { CurrentInstallText = $"Profil yüklenemedi. {ex.Message}"; }
         }
     }
 
@@ -269,6 +285,8 @@ public sealed class InstallerViewModel : ObservableObject
         }
         finally
         {
+            foreach (var app in queue.Where(app => app.Status is AppInstallStatus.Kuruluyor or AppInstallStatus.Bekliyor))
+                app.Status = AppInstallStatus.Hazir;
             IsInstalling = false;
             _installCts?.Dispose();
             _installCts = null;

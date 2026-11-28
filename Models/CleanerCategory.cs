@@ -38,6 +38,7 @@ public sealed class CleanerCategory : ObservableObject
             if (SetProperty(ref _scannedBytes, value))
             {
                 OnPropertyChanged(nameof(SizeDisplay));
+                OnPropertyChanged(nameof(DetailDisplay));
                 OnPropertyChanged(nameof(HasData));
             }
         }
@@ -49,14 +50,24 @@ public sealed class CleanerCategory : ObservableObject
         set
         {
             if (SetProperty(ref _scannedFileCount, value))
+            {
                 OnPropertyChanged(nameof(DetailDisplay));
+                OnPropertyChanged(nameof(HasData));
+            }
         }
     }
 
     public bool HasScanned
     {
         get => _hasScanned;
-        set => SetProperty(ref _hasScanned, value);
+        set
+        {
+            if (SetProperty(ref _hasScanned, value))
+            {
+                OnPropertyChanged(nameof(SizeDisplay));
+                OnPropertyChanged(nameof(DetailDisplay));
+            }
+        }
     }
 
     public bool IsRecommended

@@ -70,14 +70,14 @@ public sealed class TweaksViewModel : ObservableObject
     {
         _tweaksService = tweaksService;
 
-        ToggleTweakCommand = new AsyncRelayCommand(p => OnToggleChangedAsync(p as TweakItem));
-        OneShotTweakCommand = new AsyncRelayCommand(p => OnOneShotAsync(p as TweakItem));
-        ApplyRecommendedPackCommand = new AsyncRelayCommand(() => ApplyTierPresetAsync(includePartial: false));
-        ApplyRecommendedPlusPartialCommand = new AsyncRelayCommand(() => ApplyTierPresetAsync(includePartial: true));
-        CreateRestorePointCommand = new AsyncRelayCommand(CreateRestorePointAsync);
-        RestartExplorerCommand = new AsyncRelayCommand(RestartExplorerAsync);
-        ScanBloatwareCommand = new AsyncRelayCommand(LoadBloatwareAsync);
-        RemoveSelectedBloatwareCommand = new AsyncRelayCommand(RemoveSelectedBloatwareAsync);
+        ToggleTweakCommand = new AsyncRelayCommand(p => OnToggleChangedAsync(p as TweakItem), _ => !IsBusy);
+        OneShotTweakCommand = new AsyncRelayCommand(p => OnOneShotAsync(p as TweakItem), _ => !IsBusy);
+        ApplyRecommendedPackCommand = new AsyncRelayCommand(() => ApplyTierPresetAsync(includePartial: false), () => !IsBusy);
+        ApplyRecommendedPlusPartialCommand = new AsyncRelayCommand(() => ApplyTierPresetAsync(includePartial: true), () => !IsBusy);
+        CreateRestorePointCommand = new AsyncRelayCommand(CreateRestorePointAsync, () => !IsBusy);
+        RestartExplorerCommand = new AsyncRelayCommand(RestartExplorerAsync, () => !IsBusy);
+        ScanBloatwareCommand = new AsyncRelayCommand(LoadBloatwareAsync, () => !IsBusy);
+        RemoveSelectedBloatwareCommand = new AsyncRelayCommand(RemoveSelectedBloatwareAsync, () => !IsBusy);
 
         LoadTweaks();
     }
@@ -127,6 +127,7 @@ public sealed class TweaksViewModel : ObservableObject
         if (item is null || _suppressToggleSync) return;
 
         item.IsBusy = true;
+        IsBusy = true;
         StatusMessage = $"{item.Title} uygulanıyor...";
         try
         {
@@ -137,13 +138,14 @@ public sealed class TweaksViewModel : ObservableObject
         catch (Exception ex)
         {
             _suppressToggleSync = true;
-            item.IsEnabled = !item.IsEnabled;
+            item.IsEnabled = _tweaksService.ReadTweakState(item.Key);
             _suppressToggleSync = false;
             StatusMessage = $"Ayar değiştirilemedi: {ex.Message}";
         }
         finally
         {
             item.IsBusy = false;
+            IsBusy = false;
         }
     }
 
@@ -162,6 +164,7 @@ public sealed class TweaksViewModel : ObservableObject
             OnPropertyChanged(nameof(RecommendedActiveCount));
             StatusMessage = msg;
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             item.IsBusy = false;
@@ -178,20 +181,26 @@ public sealed class TweaksViewModel : ObservableObject
         try
         {
             int applied = 0;
+            var errors = new List<string>();
             foreach (var item in _allTweaks)
             {
                 if (item.IsOneShotAction) continue; // Keep OneDrive removal explicit
                 if (item.Tier == RecommendationTier.Onerilen ||
                     (includePartial && item.Tier == RecommendationTier.KismenOnerilen))
                 {
-                    await _tweaksService.ApplyTweakAsync(item.Key, true);
-                    applied++;
+                    try
+                    {
+                        await _tweaksService.ApplyTweakAsync(item.Key, true);
+                        applied++;
+                    }
+                    catch (Exception ex) { errors.Add($"{item.Title}: {ex.Message}"); }
                 }
             }
 
             LoadTweaks();
-            StatusMessage = $"{applied} önerilen ayar güvenle uygulandı. (Gezgin değişiklikleri için Explorer'ı yenileyebilirsiniz)";
+            StatusMessage = $"{applied} ayar uygulandı." + (errors.Count > 0 ? $" {errors.Count} hata. {string.Join(Environment.NewLine, errors)}" : "");
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -207,6 +216,7 @@ public sealed class TweaksViewModel : ObservableObject
             var (_, msg) = await _tweaksService.CreateRestorePointAsync();
             StatusMessage = msg;
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -222,6 +232,7 @@ public sealed class TweaksViewModel : ObservableObject
             await _tweaksService.RestartExplorerAsync();
             StatusMessage = "Explorer yenilendi. Sağ tık ve dosya uzantısı ayarları aktif.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -241,6 +252,7 @@ public sealed class TweaksViewModel : ObservableObject
                 ? $"{list.Count} kaldırılabilir ön yüklü Microsoft uygulaması tespit edildi."
                 : "Kaldırılacak bilinen bir Microsoft bloatware uygulaması bulunamadı.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -266,6 +278,7 @@ public sealed class TweaksViewModel : ObservableObject
 
             StatusMessage = $"{count} ön yüklü uygulama sistemden kaldırıldı.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;

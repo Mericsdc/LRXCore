@@ -12,6 +12,12 @@
             <DataTemplate DataType="{x:Type vm:DashboardViewModel}">
                 <views:DashboardView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:SystemMonitorViewModel}">
+                <views:PerformanceView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:ToolkitViewModel}">
+                <views:ToolkitView />
+            </DataTemplate>
             <DataTemplate DataType="{x:Type vm:InstallerViewModel}">
                 <views:InstallerView />
             </DataTemplate>

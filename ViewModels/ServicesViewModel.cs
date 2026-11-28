@@ -66,11 +66,11 @@ public sealed class ServicesViewModel : ObservableObject
     {
         _servicesOptimizer = servicesOptimizer;
 
-        RefreshCommand = new AsyncRelayCommand(LoadServicesAsync);
-        SleepSelectedCommand = new AsyncRelayCommand(() => ApplyAsync(sleepOnly: true));
-        ApplyRecommendedCommand = new AsyncRelayCommand(() => ApplyAsync(sleepOnly: false));
+        RefreshCommand = new AsyncRelayCommand(LoadServicesAsync, () => !IsBusy);
+        SleepSelectedCommand = new AsyncRelayCommand(() => ApplyAsync(sleepOnly: true), () => !IsBusy);
+        ApplyRecommendedCommand = new AsyncRelayCommand(() => ApplyAsync(sleepOnly: false), () => !IsBusy);
         SelectSafeOnlyCommand = new RelayCommand(SelectSafeOnly);
-        RestoreSnapshotCommand = new AsyncRelayCommand(RestoreLatestAsync);
+        RestoreSnapshotCommand = new AsyncRelayCommand(RestoreLatestAsync, () => !IsBusy);
     }
 
     public async Task LoadServicesAsync()
@@ -90,6 +90,7 @@ public sealed class ServicesViewModel : ObservableObject
 
             StatusMessage = $"{items.Count} güvenli aday hizmet incelendi ({RunningOptimizableCount} tanesi uyutulabilir / optimize edilebilir). Çekirdek sistem servisleri koruma altındadır.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -151,6 +152,7 @@ public sealed class ServicesViewModel : ObservableObject
             var snapName = string.IsNullOrEmpty(snapshot) ? "" : $" Yedek: {Path.GetFileName(snapshot)}";
             StatusMessage = $"{changed} hizmet güvenle optimize edildi ({failed} erişim kısıtlı/atlandı). Hiçbir hizmet silinmedi.{snapName}";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -174,6 +176,7 @@ public sealed class ServicesViewModel : ObservableObject
             await LoadServicesAsync();
             StatusMessage = msg;
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;

@@ -86,16 +86,16 @@ public sealed class UpdatesViewModel : ObservableObject
         _trayService.UpdatesDetected += OnBackgroundUpdatesDetected;
         _trayService.SelfUpdateDetected += OnBackgroundSelfUpdateDetected;
 
-        ScanUpdatesCommand = new AsyncRelayCommand(ScanUpdatesAsync);
-        UpdateSingleCommand = new AsyncRelayCommand(p => UpdateSingleAsync(p as AppUpdateItem));
-        UpdateAllCommand = new AsyncRelayCommand(UpdateAllAsync);
-        CheckSelfUpdateCommand = new AsyncRelayCommand(CheckSelfUpdateAsync);
-        InstallSelfUpdateCommand = new AsyncRelayCommand(InstallSelfUpdateAsync);
+        ScanUpdatesCommand = new AsyncRelayCommand(ScanUpdatesAsync, () => !IsBusy);
+        UpdateSingleCommand = new AsyncRelayCommand(p => UpdateSingleAsync(p as AppUpdateItem), p => !IsBusy && p is AppUpdateItem { IsUpdated: false });
+        UpdateAllCommand = new AsyncRelayCommand(UpdateAllAsync, () => !IsBusy);
+        CheckSelfUpdateCommand = new AsyncRelayCommand(CheckSelfUpdateAsync, () => !IsSelfUpdating);
+        InstallSelfUpdateCommand = new AsyncRelayCommand(InstallSelfUpdateAsync, () => !IsSelfUpdating && IsSelfUpdateAvailable);
     }
 
     private void OnBackgroundSelfUpdateDetected(SelfUpdateInfo info)
     {
-        System.Windows.Application.Current?.Dispatcher.Invoke(() => ApplySelfUpdateInfo(info));
+        System.Windows.Application.Current?.Dispatcher.Invoke(() => { if (!IsSelfUpdating) ApplySelfUpdateInfo(info); });
     }
 
     public async Task CheckSelfUpdateAsync()
@@ -154,7 +154,7 @@ public sealed class UpdatesViewModel : ObservableObject
     {
         System.Windows.Application.Current?.Dispatcher.Invoke(() =>
         {
-            ApplyUpdatesList(items);
+            if (!IsBusy) ApplyUpdatesList(items);
         });
     }
 
@@ -213,7 +213,7 @@ public sealed class UpdatesViewModel : ObservableObject
                 });
 
             item.IsUpdated = ok;
-            item.StatusText = ok ? "Güncellendi" : msg;
+            item.StatusText = msg;
             StatusMessage = ok
                 ? $"{item.Name} ({item.AvailableVersion}) başarıyla güncellendi."
                 : $"{item.Name} güncellenemedi: {msg}";
@@ -263,7 +263,7 @@ public sealed class UpdatesViewModel : ObservableObject
 
                 item.IsUpdating = false;
                 item.IsUpdated = ok;
-                item.StatusText = ok ? "Güncellendi" : msg;
+                item.StatusText = msg;
                 if (ok) okCount++;
                 OnPropertyChanged(nameof(PendingCount));
             }

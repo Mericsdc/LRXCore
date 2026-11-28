@@ -87,7 +87,7 @@ public sealed class UninstallerViewModel : ObservableObject
     {
         _uninstallerService = uninstallerService;
 
-        RefreshCommand = new AsyncRelayCommand(LoadAppsAsync);
+        RefreshCommand = new AsyncRelayCommand(LoadAppsAsync, () => !IsBusy);
         UninstallAndScanCommand = new AsyncRelayCommand(UninstallAndScanAsync, () => SelectedApp is not null && !IsBusy);
         ScanLeftoversOnlyCommand = new AsyncRelayCommand(ScanLeftoversOnlyAsync, () => SelectedApp is not null && !IsBusy);
         CleanLeftoversCommand = new AsyncRelayCommand(CleanLeftoversAsync, () => Leftovers.Any(l => l.IsSelected) && !IsBusy);
@@ -98,21 +98,28 @@ public sealed class UninstallerViewModel : ObservableObject
 
     public async Task LoadAppsAsync()
     {
+        if (IsBusy) return;
         IsBusy = true;
         StatusMessage = "Yüklü programlar ve Microsoft Store uygulamaları taranıyor...";
         try
         {
-            var apps = await _uninstallerService.GetInstalledAppsAsync(IncludeSystemComponents);
-            _allApps.Clear();
-            _allApps.AddRange(apps);
-            OnPropertyChanged(nameof(TotalAppsCount));
-            ApplyFilter();
-            StatusMessage = $"Toplam {apps.Count} yüklü uygulama bulundu.";
+            await RefreshListAsync();
+            StatusMessage = $"Toplam {_allApps.Count} yüklü uygulama bulundu.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
         }
+    }
+
+    private async Task RefreshListAsync()
+    {
+        var apps = await _uninstallerService.GetInstalledAppsAsync(IncludeSystemComponents);
+        _allApps.Clear();
+        _allApps.AddRange(apps);
+        OnPropertyChanged(nameof(TotalAppsCount));
+        ApplyFilter();
     }
 
     private void ApplyFilter()
@@ -147,13 +154,18 @@ public sealed class UninstallerViewModel : ObservableObject
         StatusMessage = $"'{target.Name}' resmi kaldırıcısı çalıştırılıyor...";
         try
         {
-            var (ran, msg) = await _uninstallerService.RunNativeUninstallerAsync(target);
+            IsLeftoverPanelOpen = false;
+            Leftovers.Clear();
+            var (canScan, msg) = await _uninstallerService.RunNativeUninstallerAsync(target);
             StatusMessage = msg;
+
+            if (!canScan) return;
 
             // Give Windows a brief moment to release locks after uninstaller exits
             await Task.Delay(700);
-            await RunLeftoverScanAsync(target, ran ? "Resmi kaldırıcı tamamlandı." : msg);
+            await RunLeftoverScanAsync(target, msg);
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -166,15 +178,18 @@ public sealed class UninstallerViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            await RunLeftoverScanAsync(SelectedApp, "Doğrudan artık taraması tamamlandı.");
+            IsLeftoverPanelOpen = false;
+            Leftovers.Clear();
+            await RunLeftoverScanAsync(SelectedApp, "Doğrudan artık taraması tamamlandı.", selectSafeItems: false);
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
         }
     }
 
-    private async Task RunLeftoverScanAsync(InstalledAppInfo target, string prefixMsg)
+    private async Task RunLeftoverScanAsync(InstalledAppInfo target, string prefixMsg, bool selectSafeItems = true)
     {
         StatusMessage = $"'{target.Name}' için dosya, kısayol ve kayıt defteri artıkları taranıyor...";
         var found = await _uninstallerService.ScanLeftoversAsync(target);
@@ -182,6 +197,7 @@ public sealed class UninstallerViewModel : ObservableObject
         Leftovers.Clear();
         foreach (var l in found)
         {
+            if (!selectSafeItems) l.IsSelected = false;
             l.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(LeftoverItem.IsSelected))
@@ -201,7 +217,7 @@ public sealed class UninstallerViewModel : ObservableObject
         {
             IsLeftoverPanelOpen = false;
             StatusMessage = $"{prefixMsg} Arka planda hiç artık kalıntı tespit edilmedi.";
-            await LoadAppsAsync();
+            await RefreshListAsync();
         }
     }
 
@@ -214,17 +230,18 @@ public sealed class UninstallerViewModel : ObservableObject
         StatusMessage = $"Seçilen {selected.Count} artık yedeklenip temizleniyor...";
         try
         {
-            var (cleaned, failed, freed, backupFile) = await _uninstallerService.CleanLeftoversAsync(selected);
-            foreach (var item in selected)
+            var (cleaned, failed, freed, backupFile) = await _uninstallerService.CleanLeftoverItemsAsync(selected);
+            foreach (var item in cleaned)
                 Leftovers.Remove(item);
 
             if (Leftovers.Count == 0)
                 IsLeftoverPanelOpen = false;
 
             var backupNote = !string.IsNullOrEmpty(backupFile) ? " (Kayıt defteri artıkları yedeklendi)" : "";
-            StatusMessage = $"Temizlik tamamlandı: {cleaned} öğe silindi ({FormatHelper.FormatBytes(freed)} açıldı), {failed} atlandı.{backupNote}";
-            await LoadAppsAsync();
+            StatusMessage = $"Temizlik tamamlandı: {cleaned.Count} öğe silindi ({FormatHelper.FormatBytes(freed)} açıldı), {failed} atlandı.{backupNote}";
+            await RefreshListAsync();
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;

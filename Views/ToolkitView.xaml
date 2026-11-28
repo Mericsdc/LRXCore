@@ -1,0 +1,337 @@
+<UserControl x:Class="LRXCore.Views.ToolkitView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:models="clr-namespace:LRXCore.Models">
+    <UserControl.Resources>
+        <Style x:Key="ToolButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="Margin" Value="0,0,8,8" />
+        </Style>
+        <Style x:Key="FieldLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="SummaryValue" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="20" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="28,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="System Toolkit" Style="{StaticResource PageTitle}" Margin="0,0,0,14" />
+
+        <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedTab, Mode=TwoWay}"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+            <TabItem Header="Güvenlik">
+                <Grid Margin="0,14,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Border Style="{StaticResource MatteCard}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Yerel güvenlik kontrolü" Style="{StaticResource SectionHeader}" />
+                            <TextBlock Text="{Binding RiskSummary}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap" Margin="0,5,0,10" />
+                            <WrapPanel>
+                                <Button Content="Sistem risklerini tara" Command="{Binding ScanRiskCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" />
+                                <Button Content="Defender hızlı tarama" Command="{Binding DefenderQuickScanCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" />
+                                <Button Content="Windows Güvenliği" Command="{Binding OpenWindowsSecurityCommand}" Style="{StaticResource SecondaryButton}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                    <WrapPanel Grid.Row="1" Margin="0,0,0,4">
+                        <TextBlock Text="Ara" Style="{StaticResource FieldLabel}" Margin="0,0,8,8" />
+                        <TextBox Width="205" Margin="0,0,8,8" Text="{Binding SearchRisk, UpdateSourceTrigger=PropertyChanged}"
+                                 AutomationProperties.Name="Bulgularda ara" ToolTip="Bulgularda ara" />
+                        <ComboBox Width="135" Margin="0,0,8,8" ItemsSource="{Binding RiskFilters}" SelectedItem="{Binding RiskFilter, Mode=TwoWay}"
+                                  AutomationProperties.Name="Bulgu türü" />
+                        <Button Content="Seçili dosyayı Defender ile tara" Command="{Binding DefenderFileScanCommand}" Style="{StaticResource ToolButton}" />
+                    </WrapPanel>
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleFindings}" SelectedItem="{Binding SelectedFinding, Mode=TwoWay}" RowHeight="34">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Durum" Width="98" SortMemberPath="Kind">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding KindDisplay}" FontWeight="SemiBold">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Kind}" Value="{x:Static models:RiskKind.Review}">
+                                                            <Setter Property="Foreground" Value="{StaticResource BadgeWarningFg}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Dosya" Binding="{Binding Name}" Width="1.05*" MinWidth="125" />
+                            <DataGridTextColumn Header="Kaynak" Binding="{Binding Sources}" Width="*" MinWidth="125" />
+                            <DataGridTextColumn Header="Gerekçe" Binding="{Binding Reason}" Width="1.7*" MinWidth="205" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <TextBox Grid.Row="3" Margin="0,8,0,0" Text="{Binding SelectedFinding.Path, Mode=OneWay}" IsReadOnly="True"
+                             AutomationProperties.Name="Seçili dosyanın yolu"
+                             Visibility="{Binding SelectedFinding.Path, Converter={StaticResource StrToVis}}" />
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Bellek">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,14,0,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource MatteCard}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Fiziksel bellek" Style="{StaticResource SectionHeader}" />
+                                <WrapPanel Margin="0,8,0,7">
+                                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,15,0">
+                                        <Run Text="{Binding Memory.UsedDisplay, Mode=OneWay, FallbackValue=—}" />
+                                        <Run Text=" kullanımda / " />
+                                        <Run Text="{Binding Memory.TotalDisplay, Mode=OneWay, FallbackValue=—}" />
+                                    </TextBlock>
+                                    <TextBlock Style="{StaticResource FieldLabel}">
+                                        <Run Text="{Binding Memory.AvailableDisplay, Mode=OneWay, FallbackValue=—}" />
+                                        <Run Text=" kullanılabilir" />
+                                    </TextBlock>
+                                </WrapPanel>
+                                <ProgressBar Value="{Binding Memory.UsedPercent, Mode=OneWay, FallbackValue=0}" Maximum="100" />
+                            </StackPanel>
+                        </Border>
+
+                        <WrapPanel Margin="0,0,0,4">
+                            <Button Content="Belleği ölç" Command="{Binding RefreshMemoryCommand}" Style="{StaticResource ToolButton}" />
+                            <Button Content="Seçili çalışma kümelerini küçült" Command="{Binding TrimMemoryCommand}"
+                                    Style="{StaticResource PrimaryButton}" Margin="0,0,0,8" />
+                        </WrapPanel>
+                        <TextBlock Text="Açık uygulamaları seçin. Windows, boşaltılan bellek sayfalarını gerektiğinde yeniden yükler."
+                                   Style="{StaticResource FieldLabel}" TextWrapping="Wrap" Margin="0,0,0,9" />
+                        <DataGrid ItemsSource="{Binding MemoryCandidates}" MaxHeight="238" RowHeight="32">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="Seç" Width="56" CanUserSort="False">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                      AutomationProperties.Name="{Binding Candidate.Name}" HorizontalAlignment="Center"
+                                                      IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=DataGrid}, Converter={StaticResource InverseBool}}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="Açık uygulama" Binding="{Binding Candidate.Name}" Width="*" />
+                                <DataGridTextColumn Header="PID" Binding="{Binding Candidate.Pid}" Width="90" />
+                                <DataGridTextColumn Header="Çalışma kümesi" Binding="{Binding Candidate.MemoryDisplay}" SortMemberPath="Candidate.WorkingSetBytes" Width="145" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+
+                        <StackPanel Visibility="{Binding HasMemoryReport, Converter={StaticResource BoolToVis}}" Margin="0,14,0,0">
+                            <UniformGrid Columns="3" Margin="0,0,-8,12">
+                                <Border Style="{StaticResource MatteCard}" Margin="0,0,8,0" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock Text="Önce · sistem kullanımı" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="{Binding MemoryReport.Before.UsedDisplay, FallbackValue=—}" Style="{StaticResource SummaryValue}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource MatteCard}" Margin="0,0,8,0" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock Text="Sonra · sistem kullanımı" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="{Binding MemoryReport.After.UsedDisplay, FallbackValue=—}" Style="{StaticResource SummaryValue}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource MatteCard}" Margin="0,0,8,0" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock Text="Kullanım farkı" Style="{StaticResource FieldLabel}"
+                                                   ToolTip="İki sistem ölçümü arasındaki fiziksel bellek farkı." />
+                                        <TextBlock Text="{Binding MemoryReport.ChangeDisplay}" Style="{StaticResource SummaryValue}" />
+                                    </StackPanel>
+                                </Border>
+                            </UniformGrid>
+                            <DataGrid ItemsSource="{Binding MemoryReport.Items}" MaxHeight="260" RowHeight="32">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="İşlem" Binding="{Binding Name}" Width="*" MinWidth="115" />
+                                    <DataGridTextColumn Header="PID" Binding="{Binding Pid}" Width="69" />
+                                    <DataGridTextColumn Header="Önce" Binding="{Binding BeforeDisplay}" SortMemberPath="BeforeBytes" Width="88" />
+                                    <DataGridTextColumn Header="Sonra" Binding="{Binding AfterDisplay}" SortMemberPath="AfterBytes" Width="88" />
+                                    <DataGridTextColumn Header="Fark" Binding="{Binding ChangeDisplay}" Width="115" />
+                                    <DataGridTextColumn Header="Durum" Binding="{Binding Status}" Width="*" MinWidth="140" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Başlangıç">
+                <Grid Margin="0,14,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <WrapPanel>
+                        <TextBlock Text="Ara" Style="{StaticResource FieldLabel}" Margin="0,0,8,8" />
+                        <TextBox Width="195" Margin="0,0,8,8" Text="{Binding SearchStartup, UpdateSourceTrigger=PropertyChanged}"
+                                 AutomationProperties.Name="Ad, yayıncı veya komut ara" ToolTip="Ad, yayıncı veya komut ara" />
+                        <ComboBox Width="120" Margin="0,0,8,8" ItemsSource="{Binding StartupFilters}" SelectedItem="{Binding StartupFilter, Mode=TwoWay}"
+                                  AutomationProperties.Name="Başlangıç durumu" />
+                        <Button Content="Yenile" Command="{Binding RefreshStartupCommand}" Style="{StaticResource ToolButton}" />
+                        <Button Content="{Binding StartupActionLabel}" Command="{Binding ToggleStartupCommand}" Style="{StaticResource ToolButton}" />
+                        <Button Content="Windows ayarları" Command="{Binding OpenStartupSettingsCommand}" Style="{StaticResource ToolButton}" />
+                    </WrapPanel>
+                    <TextBlock Grid.Row="1" Text="{Binding StartupSummary}" Style="{StaticResource FieldLabel}" Margin="0,3,0,9" />
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleStartup}" SelectedItem="{Binding SelectedStartup, Mode=TwoWay}" RowHeight="34">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Ad" Binding="{Binding Name}" Width="1.25*" MinWidth="150" />
+                            <DataGridTextColumn Header="Durum" Binding="{Binding StateDisplay}" SortMemberPath="Enabled" Width="90" />
+                            <DataGridTextColumn Header="Kapsam" Binding="{Binding ScopeDisplay}" Width="128" />
+                            <DataGridTextColumn Header="Kaynak" Binding="{Binding SourceDisplay}" Width="136" />
+                            <DataGridTextColumn Header="Yayıncı" Binding="{Binding Publisher}" Width="*" MinWidth="130" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <TextBox Grid.Row="3" Margin="0,8,0,0" Text="{Binding SelectedStartup.Command, Mode=OneWay}" IsReadOnly="True"
+                             AutomationProperties.Name="Seçili öğenin başlangıç komutu"
+                             Visibility="{Binding SelectedStartup.Command, Converter={StaticResource StrToVis}}" />
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Zamanlanmış görevler">
+                <Grid Margin="0,14,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <WrapPanel>
+                        <TextBlock Text="Ara" Style="{StaticResource FieldLabel}" Margin="0,0,8,8" />
+                        <TextBox Width="210" Margin="0,0,8,8" Text="{Binding SearchTasks, UpdateSourceTrigger=PropertyChanged}"
+                                 AutomationProperties.Name="Görev adı veya yolu ara" ToolTip="Görev adı veya yolu ara" />
+                        <Button Content="Yenile" Command="{Binding RefreshTasksCommand}" Style="{StaticResource ToolButton}" />
+                        <Button Content="Görev Zamanlayıcı’yı aç" Command="{Binding OpenTaskSchedulerCommand}" Style="{StaticResource ToolButton}" />
+                    </WrapPanel>
+                    <TextBlock Grid.Row="1" Text="{Binding TaskSummary}" Style="{StaticResource FieldLabel}" Margin="0,3,0,9" />
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleTasks}" RowHeight="34">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Görev" Binding="{Binding Name}" Width="*" MinWidth="180" />
+                            <DataGridTextColumn Header="Görev yolu" Binding="{Binding Path}" Width="*" MinWidth="185" />
+                            <DataGridTextColumn Header="Durum" Binding="{Binding StateDisplay}" Width="115" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Onarım ve ağ">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,14,0,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource MatteCard}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Windows onarım araçları" Style="{StaticResource SectionHeader}" Margin="0,0,0,10" />
+                                <ItemsControl ItemsSource="{Binding RepairOptions}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Content="{Binding Label}" Style="{StaticResource ToolButton}"
+                                                    Command="{Binding DataContext.RepairCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" ToolTip="{Binding Confirmation}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBox Text="{Binding RepairOutput, Mode=OneWay}" IsReadOnly="True"
+                                         FontFamily="Consolas" FontSize="12" TextWrapping="Wrap"
+                                         MaxHeight="160" VerticalScrollBarVisibility="Auto" Margin="0,2,0,0"
+                                         AutomationProperties.Name="Windows komut çıktısı"
+                                         Visibility="{Binding RepairOutput, Converter={StaticResource StrToVis}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource MatteCard}">
+                            <StackPanel>
+                                <TextBlock Text="Ağ arabirimleri ve IPv4 DNS" Style="{StaticResource SectionHeader}" Margin="0,0,0,10" />
+                                <WrapPanel>
+                                    <ComboBox Width="210" ItemsSource="{Binding Adapters}" SelectedItem="{Binding SelectedAdapter, Mode=TwoWay}"
+                                              DisplayMemberPath="Name" AutomationProperties.Name="Ağ arabirimi" Margin="0,0,8,8" />
+                                    <Button Content="Ağı yenile" Command="{Binding RefreshNetworkCommand}" Style="{StaticResource ToolButton}" />
+                                    <CheckBox Content="Bağlı olmayanları göster" IsChecked="{Binding ShowDisconnected}" VerticalAlignment="Center" Margin="0,0,0,8" />
+                                </WrapPanel>
+
+                                <StackPanel Visibility="{Binding SelectedAdapter.Name, Converter={StaticResource StrToVis}}" Margin="0,6,0,0">
+                                    <DockPanel Margin="0,0,0,3">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SelectedAdapter.LinkDisplay}" Style="{StaticResource FieldLabel}" Margin="8,0,0,0" />
+                                        <TextBlock Text="{Binding SelectedAdapter.Description}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    </DockPanel>
+                                    <Grid Margin="0,4,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="116" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="IP adresleri" Style="{StaticResource FieldLabel}" Margin="0,2" />
+                                        <TextBlock Grid.Column="1" Text="{Binding SelectedAdapter.AddressesDisplay}" TextWrapping="Wrap" Margin="0,2" />
+                                        <TextBlock Grid.Row="1" Text="Ağ geçidi" Style="{StaticResource FieldLabel}" Margin="0,2" />
+                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedAdapter.GatewaysDisplay}" TextWrapping="Wrap" Margin="0,2" />
+                                        <TextBlock Grid.Row="2" Text="DNS sunucuları" Style="{StaticResource FieldLabel}" Margin="0,2" />
+                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedAdapter.DnsDisplay}" TextWrapping="Wrap" Margin="0,2" />
+                                        <TextBlock Grid.Row="3" Text="MAC adresi" Style="{StaticResource FieldLabel}" Margin="0,2" />
+                                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedAdapter.MacAddress}" TextWrapping="Wrap" Margin="0,2" />
+                                        <TextBlock Grid.Row="4" Text="IPv4 yapılandırması" Style="{StaticResource FieldLabel}" Margin="0,2" />
+                                        <TextBlock Grid.Row="4" Grid.Column="1" TextWrapping="Wrap" Margin="0,2">
+                                            <Run Text="IP " /><Run Text="{Binding SelectedAdapter.IpMode, Mode=OneWay}" />
+                                            <Run Text=" · DNS " /><Run Text="{Binding SelectedAdapter.DnsMode, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </Grid>
+                                    <WrapPanel>
+                                        <TextBlock Text="DNS profili" Style="{StaticResource FieldLabel}" Margin="0,0,8,8" />
+                                        <ComboBox Width="345" ItemsSource="{Binding DnsProfiles}" DisplayMemberPath="Label"
+                                                  SelectedItem="{Binding SelectedDnsProfile, Mode=TwoWay}" AutomationProperties.Name="IPv4 DNS profili" Margin="0,0,8,8" />
+                                        <Button Content="Seçili arabirime uygula" Command="{Binding ApplyDnsCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,0,8" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Disk ve Windows">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,14,0,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource MatteCard}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Disk temizliği" Style="{StaticResource SectionHeader}" />
+                                <TextBlock Text="Geçici dosyaları, önbellekleri ve büyük dosyaları tarayın." Style="{StaticResource FieldLabel}" Margin="0,5,0,10" />
+                                <Button Content="Gereksiz Dosya Temizleyiciyi aç" Command="{Binding NavigateCommand}" CommandParameter="Cleaner"
+                                        Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource MatteCard}">
+                            <StackPanel>
+                                <TextBlock Text="Windows ayarları ve gizlilik" Style="{StaticResource SectionHeader}" />
+                                <TextBlock Text="Mevcut gizlilik ayarlarını ve önerilen Windows değişikliklerini inceleyin." Style="{StaticResource FieldLabel}" Margin="0,5,0,10" />
+                                <Button Content="Gizlilik ve ShutUp10++ sayfasını aç" Command="{Binding NavigateCommand}" CommandParameter="Tweaks"
+                                        Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+
+        <TextBlock Grid.Row="2" Text="{Binding Status}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap" Margin="0,10,0,0"
+                   Visibility="{Binding Status, Converter={StaticResource StrToVis}}" />
+    </Grid>
+</UserControl>

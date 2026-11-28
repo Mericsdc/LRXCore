@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using LRXCore.Helpers;
 using LRXCore.Models;
 using Microsoft.Win32;
 
@@ -393,18 +394,18 @@ public sealed class TweaksService
                     {
                         SetDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0);
                         SetDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "DoNotShowFeedbackNotifications", 1);
-                        await RunCommandAsync("sc.exe", "stop DiagTrack");
-                        await RunCommandAsync("sc.exe", "config DiagTrack start= disabled");
-                        await RunCommandAsync("sc.exe", "stop dmwappushservice");
-                        await RunCommandAsync("sc.exe", "config dmwappushservice start= disabled");
+                        await RunCommandAsync("sc.exe", "stop", "DiagTrack");
+                        await RunCommandAsync("sc.exe", "config", "DiagTrack", "start=", "disabled");
+                        await RunCommandAsync("sc.exe", "stop", "dmwappushservice");
+                        await RunCommandAsync("sc.exe", "config", "dmwappushservice", "start=", "disabled");
                         return "Telemetri servisleri durduruldu ve veri toplama kapatıldı.";
                     }
                     else
                     {
                         DeleteValue(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry");
                         DeleteValue(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "DoNotShowFeedbackNotifications");
-                        await RunCommandAsync("sc.exe", "config DiagTrack start= auto");
-                        await RunCommandAsync("sc.exe", "start DiagTrack");
+                        await RunCommandAsync("sc.exe", "config", "DiagTrack", "start=", "auto");
+                        await RunCommandAsync("sc.exe", "start", "DiagTrack");
                         return "Telemetri ayarları Windows varsayılanına döndürüldü.";
                     }
 
@@ -630,7 +631,7 @@ public sealed class TweaksService
                         return await EnableUltimatePerformanceAsync();
                     else
                     {
-                        await RunCommandAsync("powercfg.exe", "/setactive 381b4222-f694-41f0-9685-ff5bb260df2e"); // Balanced
+                        await RunCommandAsync("powercfg.exe", "/setactive", "381b4222-f694-41f0-9685-ff5bb260df2e"); // Balanced
                         return "Güç planı Dengeli (Balanced) moduna döndürüldü.";
                     }
 
@@ -644,12 +645,17 @@ public sealed class TweaksService
     {
         var log = new StringBuilder();
 
-        // 1. Kill running processes
+        using var current = Process.GetCurrentProcess();
+        // 1. Stop OneDrive in the current session
         foreach (var procName in new[] { "OneDrive", "OneDriveSetup" })
         {
             foreach (var p in Process.GetProcessesByName(procName))
             {
-                try { p.Kill(true); p.WaitForExit(3000); } catch { }
+                using (p)
+                {
+                    try { if (p.SessionId == current.SessionId) { p.Kill(true); p.WaitForExit(3000); } }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                }
             }
         }
 
@@ -661,14 +667,14 @@ public sealed class TweaksService
             Path.Combine(winDir, "SysWOW64", "OneDriveSetup.exe")
         };
 
-        foreach (var exe in setups)
+        var setup = setups.FirstOrDefault(File.Exists);
+        if (setup is not null)
         {
-            if (File.Exists(exe))
-            {
-                await RunCommandAsync(exe, "/uninstall");
-                log.AppendLine($"Kaldırıcı çalıştırıldı: {exe}");
-            }
+            await RunCommandAsync(setup, "/uninstall");
+            log.AppendLine($"Kaldırıcı tamamlandı: {setup}");
         }
+        else
+            log.AppendLine("OneDrive kaldırıcısı bulunamadı.");
 
         // 3. Policy to block reinstall / sync
         SetDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\OneDrive", "DisableFileSyncNGSC", 1);
@@ -687,20 +693,25 @@ public sealed class TweaksService
 
         foreach (var dir in safeJunkDirs)
         {
-            if (Directory.Exists(dir))
+            if (Directory.Exists(dir) && !FormatHelper.HasReparsePointInPath(dir))
             {
                 try { Directory.Delete(dir, true); } catch { }
             }
         }
 
         string userOneDrive = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "OneDrive");
-        if (Directory.Exists(userOneDrive))
+        if (Directory.Exists(userOneDrive) && !FormatHelper.HasReparsePointInPath(userOneDrive))
         {
             bool hasFiles = Directory.EnumerateFileSystemEntries(userOneDrive)
                 .Any(f => !Path.GetFileName(f).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase));
             if (!hasFiles)
             {
-                try { Directory.Delete(userOneDrive, true); } catch { }
+                try
+                {
+                    File.Delete(Path.Combine(userOneDrive, "desktop.ini"));
+                    Directory.Delete(userOneDrive, recursive: false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
             else
             {
@@ -711,7 +722,7 @@ public sealed class TweaksService
         // 6. Remove startup entry if any
         DeleteValue(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run", "OneDrive");
 
-        log.Insert(0, "OneDrive komple kaldırıldı, Gezgin kısayolu gizlendi ve ilke ile engellendi. ");
+        log.AppendLine("Gezgin kısayolu gizlendi ve OneDrive eşitleme ilkesi uygulandı.");
         return log.ToString().Trim();
     }
 
@@ -719,11 +730,16 @@ public sealed class TweaksService
     {
         await Task.Run(() =>
         {
+            using var current = Process.GetCurrentProcess();
             foreach (var p in Process.GetProcessesByName("explorer"))
             {
-                try { p.Kill(); p.WaitForExit(3000); } catch { }
+                using (p)
+                {
+                    try { if (p.SessionId == current.SessionId) { p.Kill(); p.WaitForExit(3000); } }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                }
             }
-            Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")) { UseShellExecute = true });
         });
     }
 
@@ -731,7 +747,7 @@ public sealed class TweaksService
     {
         var (code, output) = await RunPowerShellAsync(
             "Enable-ComputerRestore -Drive $env:SystemDrive -ErrorAction SilentlyContinue; " +
-            "Checkpoint-Computer -Description 'LRX Core Ayar Oncesi Yedek' -RestorePointType 'MODIFY_SETTINGS'");
+            "Checkpoint-Computer -Description 'LRX Core Ayar Oncesi Yedek' -RestorePointType 'MODIFY_SETTINGS' -WarningAction Stop");
 
         return code == 0
             ? (true, "Sistem Geri Yükleme Noktası başarıyla oluşturuldu.")
@@ -764,8 +780,8 @@ public sealed class TweaksService
         var (code, json) = await RunPowerShellAsync(ps);
         var items = new List<BloatwareAppItem>();
 
-        if (code != 0 || string.IsNullOrWhiteSpace(json))
-            return items;
+        if (code != 0) throw new InvalidOperationException(json);
+        if (string.IsNullOrWhiteSpace(json)) return items;
 
         try
         {
@@ -834,26 +850,22 @@ public sealed class TweaksService
 
     private static async Task<string> EnableUltimatePerformanceAsync()
     {
-        var (_, listOut) = await RunCommandCaptureAsync("powercfg.exe", "/list");
-        var guid = FindUltimateSchemeGuid(listOut);
-
-        if (string.IsNullOrEmpty(guid))
+        var list = await WindowsCommandService.RunSystemToolAsync("powercfg.exe", "/list");
+        if (!list.Succeeded) throw new InvalidOperationException(list.Message);
+        var guid = FindUltimateSchemeGuid(list.StandardOutput);
+        if (guid is null)
         {
-            await RunCommandAsync("powercfg.exe", "-duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61");
-            (_, listOut) = await RunCommandCaptureAsync("powercfg.exe", "/list");
-            guid = FindUltimateSchemeGuid(listOut);
+            var copy = await WindowsCommandService.RunSystemToolAsync("powercfg.exe", "/duplicatescheme", "e9a42b02-d5df-448d-aa00-03f14749eb61");
+            if (copy.Succeeded)
+                guid = copy.StandardOutput.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(part => Guid.TryParse(part, out _));
         }
-
-        if (!string.IsNullOrEmpty(guid))
+        if (guid is not null)
         {
-            await RunCommandAsync("powercfg.exe", $"/setactive {guid}");
-            return "Nihai Performans güç planı aktif edildi.";
+            await RunCommandAsync("powercfg.exe", "/setactive", guid);
+            return "Nihai Performans güç planı etkinleştirildi.";
         }
-
-        // Fallback to High Performance (8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c)
-        await RunCommandAsync("powercfg.exe", "-duplicatescheme 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
-        await RunCommandAsync("powercfg.exe", "/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
-        return "Yüksek Performans güç planı aktif edildi.";
+        await RunCommandAsync("powercfg.exe", "/setactive", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+        return "Yüksek Performans güç planı etkinleştirildi.";
     }
 
     private static string? FindUltimateSchemeGuid(string powerCfgList)
@@ -905,32 +917,18 @@ public sealed class TweaksService
         k?.DeleteValue(name, throwOnMissingValue: false);
     }
 
-    private static async Task RunCommandAsync(string fileName, string args)
+    private static async Task RunCommandAsync(string fileName, params string[] args)
     {
-        await RunCommandCaptureAsync(fileName, args);
+        var result = await WindowsCommandService.RunSystemToolAsync(fileName, args);
+        if (result.Succeeded) return;
+        if (fileName == "sc.exe" && (result.ExitCode == 1060 || (args[0], result.ExitCode) is ("stop", 1062) or ("start", 1056)))
+            return;
+        throw new InvalidOperationException(result.Message);
     }
 
-    private static async Task<(int exitCode, string output)> RunCommandCaptureAsync(string fileName, string args)
+    private static async Task<(int exitCode, string output)> RunPowerShellAsync(string script)
     {
-        var psi = new ProcessStartInfo(fileName, args)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        using var p = Process.Start(psi);
-        if (p is null) return (-1, "");
-        var stdout = await p.StandardOutput.ReadToEndAsync();
-        var stderr = await p.StandardError.ReadToEndAsync();
-        await p.WaitForExitAsync();
-        return (p.ExitCode, $"{stdout}\n{stderr}".Trim());
-    }
-
-    private static async Task<(int exitCode, string output)> RunPowerShellAsync(string command)
-    {
-        var fullCmd = $"$ProgressPreference = 'SilentlyContinue'; {command}";
-        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(fullCmd));
-        return await RunCommandCaptureAsync("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}");
+        var result = await WindowsCommandService.RunPowerShellAsync(script);
+        return (result.ExitCode, result.Succeeded ? result.StandardOutput : result.Message);
     }
 }

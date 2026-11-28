@@ -93,18 +93,18 @@ public sealed class CleanerViewModel : ObservableObject
         foreach (var f in _settingsService.Current.CustomCleanerFolders)
             CustomFolders.Add(f);
 
-        ScanCommand = new AsyncRelayCommand(ScanAsync);
-        SelectRecommendedCommand = new RelayCommand(SelectRecommendedOnly);
+        ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsBusy);
+        SelectRecommendedCommand = new RelayCommand(SelectRecommendedOnly, () => !IsBusy);
         SelectAllCommonCommand = new RelayCommand(() =>
         {
             foreach (var c in AllCategories.Where(x => x.Tab == CleanerTab.Common))
                 c.IsSelected = true;
         });
-        CleanSelectedCommand = new AsyncRelayCommand(CleanSelectedAsync);
-        AddCustomFolderCommand = new RelayCommand(AddCustomFolder);
-        RemoveCustomFolderCommand = new RelayCommand(p => { if (p is string path) RemoveCustomFolder(path); });
-        ScanLargeFilesCommand = new AsyncRelayCommand(ScanLargeFilesAsync);
-        DeleteSelectedLargeFilesCommand = new AsyncRelayCommand(DeleteSelectedLargeFilesAsync);
+        CleanSelectedCommand = new AsyncRelayCommand(CleanSelectedAsync, () => !IsBusy);
+        AddCustomFolderCommand = new RelayCommand(AddCustomFolder, () => !IsBusy);
+        RemoveCustomFolderCommand = new RelayCommand(p => { if (p is string path) RemoveCustomFolder(path); }, _ => !IsBusy);
+        ScanLargeFilesCommand = new AsyncRelayCommand(ScanLargeFilesAsync, () => !IsBusy);
+        DeleteSelectedLargeFilesCommand = new AsyncRelayCommand(DeleteSelectedLargeFilesAsync, () => !IsBusy);
     }
 
     private async Task ScanAsync()
@@ -134,6 +134,7 @@ public sealed class CleanerViewModel : ObservableObject
                 : $"{totalItems:N0} öğe tarandı. Sisteminiz şu anda oldukça temiz görünüyor.";
             StatusMessage = $"Tarama tamamlandı — {FormatHelper.FormatBytes(totalFound)} temizlenebilir alan bulundu.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -160,7 +161,7 @@ public sealed class CleanerViewModel : ObservableObject
         StatusMessage = $"{selected.Count} kategori temizleniyor...";
         try
         {
-            var (freed, deleted, skipped) = await _cleanerService.CleanSelectedAsync(AllCategories);
+            var (freed, deleted, skipped) = await _cleanerService.CleanSelectedAsync(selected);
 
             RecommendedCategories.Clear();
             foreach (var rec in AllCategories.Where(c => c.IsRecommended).OrderByDescending(c => c.ScannedBytes))
@@ -171,6 +172,7 @@ public sealed class CleanerViewModel : ObservableObject
             ScanSummaryDetail = $"{deleted:N0} dosya silindi, {skipped:N0} kullanımdaki dosya atlandı. Kalan taranabilir boyut: {FormatHelper.FormatBytes(remaining)}.";
             StatusMessage = $"Temizlik tamamlandı: {FormatHelper.FormatBytes(freed)} alan açıldı ({deleted:N0} dosya silindi, {skipped} kullanımda olduğu için atlandı).";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -223,6 +225,7 @@ public sealed class CleanerViewModel : ObservableObject
             foreach (var f in files) LargeFiles.Add(f);
             StatusMessage = $"{files.Count} adet büyük dosya (>500 MB) bulundu.";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
@@ -254,7 +257,9 @@ public sealed class CleanerViewModel : ObservableObject
                 {
                     try
                     {
-                        if (File.Exists(f.FilePath))
+                        var current = new FileInfo(f.FilePath);
+                        if (current.Exists && !FormatHelper.HasReparsePointInPath(f.FilePath) &&
+                            current.Length == f.SizeBytes && current.LastWriteTime == f.LastModified)
                         {
                             File.Delete(f.FilePath);
                             freed += f.SizeBytes;
@@ -270,6 +275,7 @@ public sealed class CleanerViewModel : ObservableObject
 
             StatusMessage = $"{removed} büyük dosya silindi ({FormatHelper.FormatBytes(freed)} açıldı).";
         }
+        catch (Exception ex) { StatusMessage = ex.Message; }
         finally
         {
             IsBusy = false;
