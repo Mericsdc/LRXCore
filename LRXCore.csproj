@@ -11,7 +11,7 @@
     <ApplicationIcon>Assets\app_icon.ico</ApplicationIcon>
     <AssemblyName>LRXCore</AssemblyName>
     <RootNamespace>LRXCore</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Product>LRX Core</Product>
     <Description>LRX Core - Format Sonrası Kurulum, Sistem Optimizasyonu ve Derin Temizlik Merkezi</Description>
     <DefaultItemExcludes>$(DefaultItemExcludes);LRXCore.Tests\**;publish\**;dist\**;installer\**;scripts\**</DefaultItemExcludes>

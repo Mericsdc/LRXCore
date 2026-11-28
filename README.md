@@ -23,5 +23,5 @@ Hazır kurulum dosyasını [Releases](https://github.com/Mericsdc/LRXCore/releas
 Kaynaktan kurulum paketi üretmek için (.NET 10 SDK + Inno Setup 6 gerekir):
 
 ```powershell
-.\scripts\build-release.ps1 -Version "1.1.0"
+.\scripts\build-release.ps1 -Version "1.1.1"
 ```

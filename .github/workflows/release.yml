@@ -43,6 +43,11 @@ jobs:
           $assembly = [Reflection.AssemblyName]::GetAssemblyName("$pwd\publish\win-x64\LRXCore.dll")
           if ($assembly.Version.ToString(3) -ne $env:VERSION) { throw "The packaged assembly version does not match." }
           Get-FileHash "dist\LRXCore-Setup-$env:VERSION.exe"
+      - name: Verify upgrade from the previous installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: .\scripts\test-installer-upgrade.ps1 -Setup "dist\LRXCore-Setup-$env:VERSION.exe" -Version $env:VERSION
       - name: Upload verified installer
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

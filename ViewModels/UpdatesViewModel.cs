@@ -138,11 +138,7 @@ public sealed class UpdatesViewModel : ObservableObject
 
             SelfUpdateStatus = msg;
             if (launched)
-            {
-                await Task.Delay(350);
-                System.Windows.Application.Current?.Dispatcher.Invoke(() =>
-                    System.Windows.Application.Current.Shutdown(0));
-            }
+                System.Windows.Application.Current?.Shutdown(0);
         }
         finally
         {

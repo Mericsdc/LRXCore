@@ -203,11 +203,11 @@ public sealed class SelfUpdateService
                 return (false, "İndirilen kurulum paketinin boyutu sürüm bilgisiyle uyuşmuyor.");
             ct.ThrowIfCancellationRequested();
             progress?.Report(100);
-            onStatus?.Invoke("Kurulum sihirbazı sessiz güncelleme için başlatılıyor...");
+            onStatus?.Invoke("Windows kurucusu açılıyor...");
 
             var psi = new ProcessStartInfo(targetPath)
             {
-                Arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS",
+                Arguments = "/SILENT /NORESTART /SP- /CLOSEAPPLICATIONS",
                 UseShellExecute = true,
                 Verb = "runas"
             };
